@@ -8,6 +8,7 @@ import { WebshopKalender } from './WebshopKalender';
 import { WebshopLevering } from './WebshopLevering';
 import { WebshopFilters } from './WebshopFilters';
 import { WebshopLivegang } from './WebshopLivegang';
+import { WebshopMails } from './WebshopMails';
 import { getVerkoper } from '../auth';
 import { isAdminRol } from '../rechten';
 
@@ -23,7 +24,7 @@ export function WebshopAssortiment() {
   const [enkelOnline, setEnkelOnline] = useState(false);
   const [bezigId, setBezigId] = useState('');
   const [form, setForm] = useState<{ product: ProductVol | null } | null>(null);
-  const [tab, setTab] = useState<'assortiment' | 'kalender' | 'levering' | 'filters' | 'livegang'>('assortiment');
+  const [tab, setTab] = useState<'assortiment' | 'kalender' | 'levering' | 'filters' | 'mails' | 'livegang'>('assortiment');
   const isAdmin = isAdminRol(getVerkoper()?.rol ?? ''); // "Live zetten" (controlelijst) enkel voor beheerders
 
   async function laadMeta() { setMeta(await getMeta()); }
@@ -73,7 +74,7 @@ export function WebshopAssortiment() {
 
   // Onderdelen: wat er online staat, de afhaal- en leverdagen, de leverkosten, de zoekfilters en
   // (voor beheerders) de controlelijst om live te gaan.
-  const onderdelen = [['assortiment', 'Assortiment'], ['kalender', 'Afhaal- en leverdagen'], ['levering', 'Leverkosten'], ['filters', 'Filters'],
+  const onderdelen = [['assortiment', 'Assortiment'], ['kalender', 'Afhaal- en leverdagen'], ['levering', 'Leverkosten'], ['filters', 'Filters'], ['mails', 'E-mails'],
     ...(isAdmin ? [['livegang', 'Live zetten']] : [])] as [typeof tab, string][];
   const tabs = (
     <div style={{ display: 'flex', gap: 6, margin: '10px 0', flexWrap: 'wrap' }}>
@@ -90,6 +91,7 @@ export function WebshopAssortiment() {
         {tab === 'kalender' && <WebshopKalender />}
         {tab === 'levering' && <WebshopLevering />}
         {tab === 'filters' && <WebshopFilters />}
+        {tab === 'mails' && <WebshopMails />}
         {tab === 'livegang' && isAdmin && <WebshopLivegang />}
       </div>
     );

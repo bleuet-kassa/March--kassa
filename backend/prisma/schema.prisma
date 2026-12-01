@@ -453,10 +453,21 @@ model Adrescache {
   createdAt DateTime @default(now())
 }
 
+// De algemene voorwaarden en het herroepingsrecht zoals ze golden bij een webshopbestelling
+// (Verkoop.juridischeVersie): de bevestigingsmail toont die versie, ook als ze later opnieuw
+// verstuurd wordt. Eén rij per versie (hash van beide teksten).
+model JuridischeVersie {
+  hash        String   @id
+  voorwaarden String
+  herroeping  String
+  createdAt   DateTime @default(now())
+}
+
 // Webshopbestelling die wacht op de betaling via Mollie. Pas als ze betaald is, wordt ze
 // een Verkoop: tot dan raakt ze de stock, de agenda en de dagontvangsten niet.
 model WebshopBetaling {
   id           String   @id @default(cuid())
+  juridischeVersie String? // JuridischeVersie.hash: de voorwaarden waarmee de klant akkoord ging
   sleutel      String   @unique // geheim, in de terugkeerlink van de klant
   status       String   @default("OPEN") // OPEN | BETAALD | MISLUKT | FOUT (betaald maar niet verwerkt)
   mollieId     String?  @unique
@@ -538,6 +549,13 @@ model Verkoop {
   bestelTelefoon String?
   bestelAdres    String?
   bestelnummer   String?      // W-XXXXXXXX: zo kent de klant de bestelling, ook bij Mollie
+  // Bevestigingsmail naar de klant (duurzame drager): wanneer verstuurd, of de laatste fout.
+  bevestigdOp              DateTime?
+  bevestigingFout          String?
+  bevestigingPogingen      Int       @default(0)
+  bevestigingLaatstePoging DateTime? // automatisch opnieuw proberen, telkens langer wachten
+  winkelGemeldOp           DateTime? // de mail "nieuwe bestelling" naar de winkel vertrok
+  juridischeVersie         String?   // JuridischeVersie.hash: de voorwaarden die golden bij de bestelling
   // online betaling (webshop, via Mollie)
   betaald       Boolean       @default(false)
   betaalRef     String?       // Mollie: tr_... (betaling) of re_... (terugbetaling)

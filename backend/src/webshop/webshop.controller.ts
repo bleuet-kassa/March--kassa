@@ -194,6 +194,40 @@ export class WebshopController {
     return this.webshop.updateStatus(id, body.status);
   }
 
+  // Bevestigingsmail: kan er gemaild worden, en (opnieuw) versturen naar de klant.
+  @Recht('bestellingen', 'webshop')
+  @Get('mail-status')
+  mailStatus() {
+    return this.webshop.mailStatus();
+  }
+
+  // Zonder "opnieuw" vertrekt er niets als de klant de bevestiging intussen al kreeg.
+  @Recht('bestellingen', 'webshop')
+  @Post('bestellingen/:id/bevestiging')
+  bevestiging(@Param('id') id: string, @Body() body: { opnieuw?: boolean }) {
+    return this.webshop.bevestigOpnieuw(id, body?.opnieuw);
+  }
+
+  // Wie een mail krijgt bij elke nieuwe bestelling, en een voorbeeld van de mails. Wijzigen
+  // enkel met toegang "Instellingen": die mail bevat de gegevens van de klant.
+  @Recht('webshop', 'website', 'instellingen')
+  @Get('meldingen')
+  meldingen() {
+    return this.webshop.meldingen();
+  }
+
+  @Recht('instellingen')
+  @Put('meldingen')
+  zetMeldingen(@Body() body: { aan: boolean; email?: string | null }, @Req() req: Request & { user?: { naam?: string } }) {
+    return this.webshop.zetMeldingen(body ?? {}, req.user?.naam ?? null);
+  }
+
+  @Recht('webshop', 'website')
+  @Get('bevestiging-voorbeeld')
+  bevestigingVoorbeeld() {
+    return this.webshop.voorbeeld();
+  }
+
   // Terugbetalen is echt geld dat vertrekt: enkel voor beheerders.
   @Rollen('BEHEER', 'BEHEERDER')
   @Post('bestellingen/:id/terugbetalen')

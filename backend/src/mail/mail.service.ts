@@ -26,14 +26,14 @@ export class MailService {
     return { geconfigureerd: !!c, afzender: c?.from ?? null, host: c?.host ?? null };
   }
 
-  async verstuur(input: { naar: string; onderwerp: string; html: string; tekst?: string; bijlagen?: { filename: string; content: string | Buffer; contentType?: string }[] }) {
+  async verstuur(input: { naar: string | string[]; onderwerp: string; html: string; tekst?: string; antwoordAan?: string; bijlagen?: { filename: string; content: string | Buffer; contentType?: string }[] }) {
     const c = this.config();
     if (!c) throw new Error('E-mail is niet ingesteld (SMTP_HOST/SMTP_USER/SMTP_PASS op Render).');
     const transport = nodemailer.createTransport({
       host: c.host, port: c.port, secure: c.secure,
       auth: c.user ? { user: c.user, pass: c.pass } : undefined,
     });
-    const info = await transport.sendMail({ from: c.from, to: input.naar, subject: input.onderwerp, html: input.html, text: input.tekst, attachments: input.bijlagen });
+    const info = await transport.sendMail({ from: c.from, to: input.naar, replyTo: input.antwoordAan, subject: input.onderwerp, html: input.html, text: input.tekst, attachments: input.bijlagen });
     this.log.log(`Mail naar ${input.naar}: ${input.onderwerp} (${info.messageId})`);
     return { messageId: info.messageId };
   }

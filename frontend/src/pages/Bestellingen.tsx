@@ -1,5 +1,5 @@
-import { useEffect, useState, type CSSProperties } from 'react';
-import { getBestellingen, getMollieStatus, terugbetaalBestelling, updateBestellingStatus, type MollieStatus, type WebshopOrder } from '../api/client';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { getBestellingen, getMollieStatus, getWebshopMailStatus, mailBestelBevestiging, terugbetaalBestelling, updateBestellingStatus, type MollieStatus, type WebshopOrder } from '../api/client';
 import { getVerkoper } from '../auth';
 import { isAdminRol } from '../rechten';
 
@@ -66,6 +66,62 @@ function TerugbetaalPaneel({ o, onKlaar, onSluit }: { o: WebshopOrder; onKlaar: 
   );
 }
 
+// Of de klant de bevestigingsmail kreeg, en (opnieuw) versturen. Wie ze al kreeg, krijgt ze pas
+// opnieuw na een tweede klik, zodat niemand ze per ongeluk dubbel krijgt. Vertrok ze intussen
+// automatisch (de lijst is niet live), dan vertrekt er geen tweede.
+function BevestigingRegel({ o, mailAan, onVerstuurd }: { o: WebshopOrder; mailAan: boolean | null; onVerstuurd: (bevestigdOp: string) => void }) {
+  const [bezig, setBezig] = useState(false);
+  const [zeker, setZeker] = useState(false);
+  const [fout, setFout] = useState('');
+  const [info, setInfo] = useState('');
+  const geopendOp = useRef(0);
+  if (!o.betaald || !o.bestelEmail) return null;
+  const geannuleerd = o.geannuleerd || o.status === 'GEANNULEERD';
+
+  async function stuur(opnieuw: boolean) {
+    if (bezig) return;
+    // Een dubbelklik op "Opnieuw sturen…" mag niet meteen ook "Ja" zijn.
+    if (opnieuw && performance.now() - geopendOp.current < 400) return;
+    setBezig(true); setFout(''); setInfo('');
+    try {
+      const r = await mailBestelBevestiging(o.id, opnieuw);
+      setZeker(false);
+      if (r.alVerstuurd) setInfo('Ze was intussen al verstuurd.');
+      onVerstuurd(r.bevestigdOp);
+    } catch (e) {
+      setFout(e instanceof Error ? e.message : 'Versturen mislukt');
+    } finally {
+      setBezig(false);
+    }
+  }
+  function vraagZeker() {
+    geopendOp.current = performance.now();
+    setZeker(true); setFout(''); setInfo('');
+  }
+  const knop = (label: string, onClick: () => void, rood = false) => (
+    <button onClick={onClick} disabled={bezig || mailAan === false}
+      style={{ padding: '3px 10px', borderRadius: 6, fontSize: 13, cursor: 'pointer', border: `1px solid ${rood ? '#b91c1c' : '#0d4589'}`, background: '#fff', color: rood ? '#b91c1c' : '#0d4589', fontWeight: 600 }}>
+      {bezig ? 'Bezig…' : label}
+    </button>
+  );
+
+  return (
+    <div style={{ fontSize: 13, marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      {o.bevestigdOp
+        ? <span style={{ color: '#166534' }}>✉️ Bevestiging gemaild op {new Date(o.bevestigdOp).toLocaleString('nl-BE')}</span>
+        : <span style={{ color: o.bevestigingFout ? '#b91c1c' : '#92400e', wordBreak: 'break-word' }}>✉️ {o.bevestigingFout ? `Bevestiging niet verstuurd: ${o.bevestigingFout}` : 'Nog geen bevestiging gemaild'}</span>}
+      {!geannuleerd && (o.bevestigdOp
+        ? (zeker
+          ? <>{knop('Ja, nog eens sturen', () => stuur(true), true)}<button onClick={() => setZeker(false)} disabled={bezig} style={{ padding: '3px 10px', borderRadius: 6, fontSize: 13, cursor: 'pointer', border: '1px solid #cbd5e1', background: '#fff' }}>Nee</button></>
+          : knop('Opnieuw sturen…', vraagZeker))
+        : knop('Bevestiging mailen', () => stuur(false)))}
+      {!geannuleerd && mailAan === false && <span style={{ color: '#6b7280' }}>(de mail is nog niet ingesteld)</span>}
+      {info && <span style={{ color: '#166534' }}>{info}</span>}
+      {fout && <span style={{ color: 'crimson', wordBreak: 'break-word' }}>{fout}</span>}
+    </div>
+  );
+}
+
 // Beheer van webshop-bestellingen: enkel betaalde bestellingen komen hier binnen.
 export function Bestellingen() {
   const [lijst, setLijst] = useState<WebshopOrder[]>([]);
@@ -73,11 +129,16 @@ export function Bestellingen() {
   const [fout, setFout] = useState('');
   const [melding, setMelding] = useState('');
   const [mollie, setMollie] = useState<MollieStatus | null>(null);
+  const [mailAan, setMailAan] = useState<boolean | null>(null);
   const [terugId, setTerugId] = useState<string | null>(null);
   const isAdmin = isAdminRol(getVerkoper()?.rol);
 
   async function laad() { setLijst(await getBestellingen()); }
-  useEffect(() => { laad(); getMollieStatus().then(setMollie).catch(() => {}); }, []);
+  useEffect(() => {
+    laad();
+    getMollieStatus().then(setMollie).catch(() => {});
+    getWebshopMailStatus().then((r) => setMailAan(r.geconfigureerd)).catch(() => {});
+  }, []);
 
   async function zetStatus(id: string, status: string) {
     setFout(''); setMelding('');
@@ -150,6 +211,7 @@ export function Bestellingen() {
           {leverkost > 0 && <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>Leverkost {euro(leverkost)} (zit in het totaal)</div>}
           {o.kortingReden && <div style={{ fontSize: 13, color: '#0d4589', marginTop: 6 }}>Korting: {o.kortingReden}</div>}
           {o.terugbetaald > 0 && <div style={{ fontSize: 13, color: '#b91c1c', marginTop: 6 }}>{euro(o.terugbetaald)} terugbetaald</div>}
+          <BevestigingRegel o={o} mailAan={mailAan} onVerstuurd={(bevestigdOp) => setLijst((l) => l.map((x) => (x.id === o.id ? { ...x, bevestigdOp, bevestigingFout: null } : x)))} />
           {nogTerug && isAdmin && terugId !== o.id && (
             <button onClick={() => { setTerugId(o.id); setMelding(''); setFout(''); }} style={{ marginTop: 8, padding: '5px 10px', border: '1px solid #b91c1c', borderRadius: 6, background: '#fff', color: '#b91c1c', cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>Terugbetalen…</button>
           )}

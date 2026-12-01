@@ -261,6 +261,9 @@ export class LivegangService {
   private async mailPunt(): Promise<LivegangPunt> {
     const basis = { sleutel: 'mail', titel: 'E-mail (bevestigingen)', waar: 'Render → Environment: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM', nodig: true };
     if (!this.mail.geconfigureerd()) return { ...basis, status: 'ONTBREEKT', uitleg: 'Er is nog geen mailserver ingesteld: klanten krijgen geen bevestiging van hun bestelling per mail, en geen ontvangstbevestiging als ze herroepen. Die moeten ze wel krijgen. Stel de mail van Combell in zodra de mailbox op marché.eu bestaat.' };
-    return { ...basis, status: 'OK', uitleg: 'Mail is ingesteld: klanten krijgen een bevestiging per mail.' };
+    const m = await this.webshop.meldingen();
+    const details = [`Afzender: ${m.afzender || '—'}`, `Melding van nieuwe bestellingen naar: ${m.aan ? m.naar.join(', ') || 'geen adres' : 'uit'}`];
+    if (m.aan && !m.naar.length) return { ...basis, status: 'LET_OP', details, uitleg: 'Mail is ingesteld, maar er is geen adres voor de melding van nieuwe bestellingen. Vul er een in onder Webshop → E-mails, of zet een e-mailadres op de website.' };
+    return { ...basis, status: 'OK', details, uitleg: 'Mail is ingesteld: klanten krijgen een bevestiging per mail. Een voorbeeld zie je onder Webshop → E-mails.' };
   }
 }

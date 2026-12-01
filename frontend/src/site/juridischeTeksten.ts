@@ -5,6 +5,8 @@ import type { SiteInhoud } from '../api/client';
 // Opmaak: "## " = kop, "- " = opsomming, lege regel = nieuwe alinea.
 // {bedrijf}, {adres}, {ondernemingsnummer}, {btw}, {email} en {telefoon} worden ingevuld
 // vanuit de ondernemingsgegevens en de contactgegevens. [Tussen haken] = nog in te vullen.
+// De voorwaarden en het herroepingsrecht staan OOK in backend/src/common/juridischeTeksten.ts,
+// voor de bevestigingsmail van de webshop: pas een standaardtekst daar en hier samen aan.
 export type JuridischSoort = 'privacy' | 'voorwaarden' | 'herroeping';
 
 export const JURIDISCH: Record<JuridischSoort, { sleutel: string; titel: string; pad: string; tekst: string }> = {

@@ -842,7 +842,33 @@ export type WebshopOrder = {
   klant: { naam: string; email: string | null; telefoon: string | null; adres: string | null } | null; // enkel nog bij oudere bestellingen
   lijnen: { productId: string; aantal: string; eenheidsprijs: string; product: { naam: string; eenheid: string; isStatiegeld: boolean; interneCode: string | null } }[];
   kanTerugbetalen: boolean; terugbetaald: number; terugPerProduct: Record<string, number>;
+  bevestigdOp: string | null; bevestigingFout: string | null; // bevestigingsmail naar de klant
 };
+// Bevestigingsmail: kan er gemaild worden, en (opnieuw) versturen naar de klant.
+export async function getWebshopMailStatus(): Promise<{ geconfigureerd: boolean }> {
+  return jsonOrThrow(await fetch(`${BASE}/webshop/mail-status`));
+}
+// Zonder "opnieuw" vertrekt er niets als de klant de bevestiging intussen al kreeg (alVerstuurd).
+export async function mailBestelBevestiging(id: string, opnieuw: boolean): Promise<{ ok: boolean; bevestigdOp: string; alVerstuurd: boolean }> {
+  return jsonOrThrow(await fetch(`${BASE}/webshop/bestellingen/${encodeURIComponent(id)}/bevestiging`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opnieuw }),
+  }));
+}
+// Wie een mail krijgt bij elke nieuwe bestelling (standaard het e-mailadres van de website).
+export type WebshopMeldingen = {
+  aan: boolean; email: string | null; standaard: string | null; naar: string[]; mailIngesteld: boolean; afzender: string | null;
+  gewijzigdDoor: string | null; gewijzigdOp: string | null;
+};
+export async function getWebshopMeldingen(): Promise<WebshopMeldingen> {
+  return jsonOrThrow(await fetch(`${BASE}/webshop/meldingen`));
+}
+export async function zetWebshopMeldingen(input: { aan: boolean; email: string | null }): Promise<WebshopMeldingen> {
+  return jsonOrThrow(await fetch(`${BASE}/webshop/meldingen`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }));
+}
+export type MailVoorbeeld = { onderwerp: string; html: string; tekst: string };
+export async function getBevestigingVoorbeeld(): Promise<{ klant: MailVoorbeeld; winkel: MailVoorbeeld }> {
+  return jsonOrThrow(await fetch(`${BASE}/webshop/bevestiging-voorbeeld`));
+}
 export async function terugbetaalBestelling(id: string, lijnen: { productId: string; aantal: number }[]): Promise<{ ok: boolean; bedrag: number; volledig: boolean; mollieStatus: string }> {
   return jsonOrThrow(await fetch(`${BASE}/webshop/bestellingen/${id}/terugbetalen`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lijnen }),
