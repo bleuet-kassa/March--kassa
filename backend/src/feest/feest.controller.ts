@@ -3,7 +3,7 @@ import type { Response } from 'express';
 import { Recht, Rollen } from '../auth/auth.guard';
 import { FeestService, type Wie } from './feest.service';
 
-const wie = (req: any): Wie => ({ naam: req.user?.naam ?? null, rol: req.user?.rol ?? null });
+const wie = (req: any): Wie => ({ id: req.user?.sub ?? null, naam: req.user?.naam ?? null, rol: req.user?.rol ?? null });
 
 // Feestbestellingen: voor iedereen met de toegang "bestellingen" (standaard aan).
 @Recht('bestellingen')
@@ -64,6 +64,9 @@ export class FeestController {
   @Post(':id/extra')
   extra(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.feest.extra(id, body, wie(req)); }
 
+  // Voorschot, saldo of terugbetaling echt in de kassa inslaan: maakt een kassaverkoop.
+  @Post(':id/innen')
+  innen(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.feest.innen(id, body, wie(req)); }
   @Post(':id/betalingen')
   betaal(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.feest.betaal(id, body, wie(req)); }
   @Patch(':id/betalingen/:bid')

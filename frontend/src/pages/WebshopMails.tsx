@@ -52,7 +52,7 @@ export function WebshopMails() {
       <div style={{ ...vak, ...(m.mailIngesteld ? {} : { background: '#fef3c7', color: '#92400e' }) }}>
         {m.mailIngesteld
           ? <>Mail is ingesteld. Afzender: <b>{m.afzender || '—'}</b>.</>
-          : <>De mail is nog niet ingesteld (SMTP op Render). Tot dan vertrekken er geen mails. Bestellingen van de laatste 2 dagen krijgen hun bevestiging alsnog zodra de mail werkt; voor oudere stuur je ze vanuit Bestellingen.</>}
+          : <>De mail is nog niet ingesteld (Feestbestellingen → Instellingen → Mail vanuit de kassa). Tot dan vertrekken er geen mails. Bestellingen van de laatste 2 dagen krijgen hun bevestiging alsnog zodra de mail werkt; voor oudere stuur je ze vanuit Bestellingen.</>}
       </div>
       <p style={{ fontSize: 14, color: '#374151' }}>
         Na elke betaalde bestelling krijgt de klant een bevestiging met de hele bestelling, jullie bedrijfsgegevens, de algemene voorwaarden en het herroepingsrecht met het modelformulier. Dat moet wettelijk. Lukt het versturen niet, dan probeert de kassa het automatisch opnieuw. In Bestellingen zie je per bestelling of de mail vertrok, en kan je ze opnieuw sturen.

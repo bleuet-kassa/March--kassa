@@ -27,11 +27,13 @@ export const momentTekst = (s: string) => new Date(s).toLocaleString('nl-BE', { 
 export const euro = (n: number) => `${n < 0 ? '-' : ''}€ ${Math.abs(n).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+,)/g, '.')}`; // € 1.234,50
 export const getal = (n: number) => String(Math.round(n * 1000) / 1000).replace('.', ',');
 export const leesGetal = (s: string) => Number(String(s).trim().replace(',', '.'));
+// Lijntotaal zoals de kassa: per kilo naar boven op 5 cent (zelfde regel als de server).
+export const lijnTotaal = (prijs: number, aantal: number, eenheid: string) => { const c = Math.round(Math.round(prijs * 100) * aantal); return (eenheid === 'KG' ? Math.ceil(c / 5) * 5 : c) / 100; };
 export const sleutel = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 export const aantalTekst = (l: { aantal: number; eenheid: string }) => (l.eenheid === 'KG' ? `${getal(l.aantal)} kg` : `${getal(l.aantal)} ×`);
 
 export const HERKOMST: [string, string][] = [['PAPIER', 'Papier'], ['MAIL', 'Mail'], ['SMS', 'Sms'], ['WHATSAPP', 'WhatsApp'], ['TELEFOON', 'Telefoon'], ['WINKEL', 'Winkel']];
-export const WIJZEN: [string, string][] = [['BANCONTACT', 'Bancontact'], ['CASH', 'Cash'], ['OVERSCHRIJVING', 'Overschrijving'], ['ANDERE', 'Andere']];
+export const WIJZEN: [string, string][] = [['BANCONTACT', 'Bancontact'], ['CASH', 'Cash'], ['KAART', 'Kaart'], ['QR', 'QR-code'], ['OVERSCHRIJVING', 'Overschrijving'], ['CADEAUBON', 'Cadeaubon'], ['ANDERE', 'Andere']];
 export const VIA: Record<string, string> = { MAIL: 'mail', MAILPROGRAMMA: 'mail', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon' };
 
 // --- Kleine labels -----------------------------------------------------------------------------

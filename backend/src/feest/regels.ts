@@ -8,7 +8,11 @@ import { kassadag } from '../common/kassadag';
 export const STATUSSEN = ['NIEUW', 'BEVESTIGD', 'KLAAR', 'AFGEHAALD', 'GEANNULEERD'] as const;
 export const HERKOMSTEN = ['WINKEL', 'PAPIER', 'TELEFOON', 'MAIL', 'SMS', 'WHATSAPP'] as const;
 export const VIA = ['MAIL', 'MAILPROGRAMMA', 'WHATSAPP', 'SMS', 'PAPIER', 'TELEFOON'] as const;
-export const WIJZEN = ['CASH', 'BANCONTACT', 'OVERSCHRIJVING', 'ANDERE'] as const;
+export const WIJZEN = ['CASH', 'BANCONTACT', 'KAART', 'QR', 'CADEAUBON', 'OVERSCHRIJVING', 'ANDERE'] as const;
+// Waarmee hier in de kassa ingeslagen kan worden; geld teruggeven kan enkel cash of met een overschrijving.
+export const KASSA_WIJZEN = ['BANCONTACT', 'CASH', 'KAART', 'QR', 'OVERSCHRIJVING', 'CADEAUBON'] as const;
+export const TERUG_WIJZEN = ['CASH', 'OVERSCHRIJVING'] as const;
+export const CASH_LIMIET = 3000; // wettelijk: hooguit € 3.000 cash
 export const GROEPEN = ['GANG', 'BROOD', 'WIJN', 'ANDERE'] as const;
 
 export const TIJD = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -65,7 +69,11 @@ export function verdeel(tijden: string[], bezet: Map<string, number>, max: numbe
 
 // --- Bedragen (in centen gerekend) ----------------------------------------------------------
 export const cent = (n: number) => Math.round(n * 100);
-export const lijnCent = (prijs: number, aantal: number) => Math.round(cent(prijs) * aantal);
+// Per kilo: naar boven op 5 cent, net zoals de kassa. Zo is het saldo hier en op het ticket gelijk.
+export const lijnCent = (prijs: number, aantal: number, eenheid: string) => {
+  const c = Math.round(cent(prijs) * aantal);
+  return eenheid === 'KG' ? Math.ceil(c / 5) * 5 : c;
+};
 export const euro = (n: number) => `${n < 0 ? '-' : ''}€ ${Math.abs(n).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+,)/g, '.')}`; // € 1.234,50
 export const getal = (n: number) => String(Math.round(n * 1000) / 1000).replace('.', ',');
 

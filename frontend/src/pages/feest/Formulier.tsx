@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { feest, type Artikel, type Bestelling, type Ticket } from './api';
 import {
-  ActieMelding, aantalTekst, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, DagUurKiezer, dagKort, euro, getal, HERKOMST, inp, kaart, kop, lab, leesGetal, momentTekst, rij, sleutel, stil, TicketKiezer, useActie, vandaag, WIJZEN,
+  ActieMelding, aantalTekst, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, DagUurKiezer, dagKort, euro, getal, HERKOMST, inp, kaart, kop, lab, leesGetal, lijnTotaal as kassaTotaal, momentTekst, rij, sleutel, stil, TicketKiezer, useActie, vandaag, WIJZEN,
 } from './basis';
 
 // Een bestelling ingeven of wijzigen. Snel bedoeld voor een stapel papieren: de nieuwe
@@ -84,7 +84,7 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
   const zetLijn = (k: string, d: Partial<FormLijn>) => setF((v) => ({ ...v, lijnen: v.lijnen.map((l) => (l.k === k ? { ...l, ...d } : l)) }));
   const stap = (l: FormLijn, d: number) => { const n = Math.round(((leesGetal(l.aantal) || 0) + d) * 1000) / 1000; zetLijn(l.k, { aantal: getal(Math.max(n, d > 0 ? d : Math.min(1, leesGetal(l.aantal) || 1))), volgtPersonen: false }); };
 
-  const lijnTotaal = (l: FormLijn) => Math.round(Math.round((leesGetal(l.prijs) || 0) * 100) * (leesGetal(l.aantal) || 0)) / 100;
+  const lijnTotaal = (l: FormLijn) => kassaTotaal(leesGetal(l.prijs) || 0, leesGetal(l.aantal) || 0, l.eenheid);
   const totaal = Math.round(f.lijnen.reduce((s, l) => s + lijnTotaal(l), 0) * 100) / 100;
   const betaald = bestaand ? bestaand.betaald : f.betaal === 'NIET' ? 0 : f.betaal === 'ALLES' ? totaal : leesGetal(f.bedrag) || 0;
   const saldo = Math.round((totaal - betaald) * 100) / 100;
@@ -223,6 +223,7 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
                 <label style={lab}>Hoe<select value={f.wijze} onChange={(e) => zet({ wijze: e.target.value })} style={inp}>{WIJZEN.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
               </div>
               <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, fontSize: 15 }}><input type="checkbox" checked={f.inKassa || !!f.ticket} disabled={!!f.ticket} onChange={(e) => zet({ inKassa: e.target.checked })} />Dit staat al in de kassa</label>
+              {!f.inKassa && !f.ticket && <div style={{ ...stil, color: '#9a3412', marginTop: 4 }}>Open de bestelling na het bewaren en kies bij de betaling Nu in de kassa inslaan.</div>}
               {f.ticket
                 ? <div style={{ ...rij, marginTop: 8 }}><span>Kassaticket: <b>{f.ticket.tekst}</b></span><button type="button" onClick={() => zet({ ticket: null })} style={btnGrijs}>Loskoppelen</button></div>
                 : f.inKassa && !zoekTicket && <button type="button" onClick={() => setZoekTicket(true)} style={{ ...btnGrijs, marginTop: 8 }}>Kassaticket zoeken (mag ook later)</button>}

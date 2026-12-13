@@ -1,0 +1,97 @@
+import { useState } from 'react';
+import type { Ticket as KassaTicketData } from '../../api/client';
+import { TicketWeergave } from '../Kassa';
+import { feest, type Bestelling } from './api';
+import { ActieMelding, btnGrijs, btnGroen, chip, euro, inp, lab, leesGetal, rij, sleutel, stil, useActie, WIJZEN } from './basis';
+
+// Een voorschot, saldo of terugbetaling echt in de kassa inslaan. De server maakt de kassaverkoop
+// en haalt er af wat al eerder in de kassa kwam; hier kies je enkel het bedrag en hoe er betaald wordt.
+const naam = (w: string) => WIJZEN.find(([k]) => k === w)?.[1] ?? w;
+const nl = (n: number) => n.toFixed(2).replace('.', ',');
+const cent = (n: number) => Math.round(n * 100);
+
+export function Innen({ b, betaling, meegeven = false, vast = false, klaar, sluit }: {
+  b: Bestelling;
+  betaling?: { id: string; bedrag: number; wijze: string | null }; // al genoteerd, moet nog in de kassa
+  meegeven?: boolean; // meteen als afgehaald aanduiden
+  vast?: boolean;     // altijd het hele saldo
+  klaar: (b: Bestelling, ticket: KassaTicketData) => void; sluit: () => void;
+}) {
+  const heel = betaling ? betaling.bedrag : b.saldo;
+  const terug = heel < 0;
+  const wijzen = terug ? ['CASH', 'OVERSCHRIJVING'] : ['BANCONTACT', 'CASH', 'KAART', 'QR', 'OVERSCHRIJVING'];
+  const [deel, setDeel] = useState(false);
+  const [tekst, setTekst] = useState('');
+  const [wijze, setWijze] = useState(betaling?.wijze && wijzen.includes(betaling.wijze) ? betaling.wijze : wijzen[0]);
+  const [metBon, setMetBon] = useState(false);
+  const [bon, setBon] = useState('');
+  const [ontvangen, setOntvangen] = useState('');
+  const [sl] = useState(sleutel); // één keer innen per paneel, ook bij een dubbele klik of een haperende verbinding
+  const actie = useActie();
+
+  const bedrag = deel ? leesGetal(tekst) : heel;
+  const bonBedrag = metBon ? leesGetal(bon) : 0;
+  const rest = (cent(bedrag) - cent(bonBedrag || 0)) / 100;
+  const kreeg = leesGetal(ontvangen);
+  const cash = wijze === 'CASH' && !terug && rest > 0;
+  const wissel = cash && ontvangen.trim() && Number.isFinite(kreeg) ? (cent(kreeg) - cent(rest)) / 100 : null;
+
+  const inslaan = () => actie.doe(async (forceer) => {
+    if (!Number.isFinite(bedrag) || bedrag === 0 || (!terug && bedrag < 0)) throw new Error('Geef een geldig bedrag in.');
+    if (!betaling && !terug && cent(bedrag) > cent(b.saldo)) throw new Error(`Er staat maar ${euro(b.saldo)} open.`);
+    if (metBon && !(bonBedrag > 0)) throw new Error('Geef het bedrag van de cadeaubon in.');
+    if (rest < 0 && !terug) throw new Error(`De cadeaubon is meer dan ${euro(bedrag)}. Geef hooguit dat bedrag in.`);
+    if (wissel !== null && wissel < 0) throw new Error(`Dat is ${euro(-wissel)} te weinig.`);
+    const betalingen = metBon ? [{ betaalwijze: 'CADEAUBON', bedrag: bonBedrag }, ...(rest > 0 ? [{ betaalwijze: wijze, bedrag: rest }] : [])] : [{ betaalwijze: wijze, bedrag }];
+    const r = await feest.innen(b.id, { ...(betaling ? { betalingId: betaling.id } : { bedrag, saldo: b.saldo }), betalingen, sleutel: sl, meegeven, forceer });
+    klaar(r.bestelling, wissel !== null ? { ...r.ticket, ontvangen: kreeg, teruggeven: wissel } : r.ticket);
+  });
+
+  return (
+    <div style={{ background: '#f0f7ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 12, marginTop: 8 }}>
+      <div style={{ fontSize: 17, marginBottom: 8 }}>{terug ? <>Terugbetalen via de kassa: <b>{euro(-heel)}</b></> : <>In de kassa inslaan: <b>{deel ? (bedrag > 0 ? euro(bedrag) : '…') : euro(heel)}</b></>}</div>
+      {!vast && !betaling && !terug && (
+        <div style={{ ...rij, marginBottom: 10 }}>
+          <button type="button" onClick={() => setDeel(false)} style={chip(!deel)}>Alles ({euro(heel)})</button>
+          <button type="button" onClick={() => setDeel(true)} style={chip(deel)}>Een voorschot</button>
+          {deel && <input inputMode="decimal" autoFocus value={tekst} onChange={(e) => setTekst(e.target.value)} placeholder="Bedrag" aria-label="Bedrag van het voorschot" style={{ ...inp, width: 120 }} />}
+        </div>
+      )}
+      {!terug && metBon && (
+        <div style={{ ...rij, marginBottom: 10, alignItems: 'flex-end' }}>
+          <label style={lab}>Bedrag van de cadeaubon<input inputMode="decimal" autoFocus value={bon} onChange={(e) => setBon(e.target.value)} style={{ ...inp, width: 150 }} /></label>
+          {bonBedrag > 0 && rest > 0 && <span style={{ paddingBottom: 9 }}>Rest: <b>{euro(rest)}</b> met</span>}
+        </div>
+      )}
+      {(!metBon || rest > 0) && <div style={{ ...rij, gap: 6, marginBottom: 10 }}>{wijzen.map((w) => <button type="button" key={w} onClick={() => setWijze(w)} style={chip(wijze === w)}>{naam(w)}</button>)}</div>}
+      {cash && (
+        <div style={{ ...rij, marginBottom: 10, alignItems: 'flex-end' }}>
+          <label style={lab}>Ontvangen (niet verplicht)<input inputMode="decimal" value={ontvangen} onChange={(e) => setOntvangen(e.target.value)} placeholder={nl(rest)} style={{ ...inp, width: 150 }} /></label>
+          {wissel !== null && <span style={{ paddingBottom: 9, fontSize: 17 }}>{wissel < 0 ? <b style={{ color: '#b91c1c' }}>{euro(-wissel)} te weinig</b> : <>Teruggeven: <b>{euro(wissel)}</b></>}</span>}
+        </div>
+      )}
+      <ActieMelding actie={actie} />
+      <div style={rij}>
+        <button type="button" disabled={actie.bezig} onClick={() => void inslaan()} style={btnGroen}>{actie.bezig ? 'Bezig…' : terug ? 'Terugbetalen' : meegeven ? 'Innen en meegeven' : 'Innen'}</button>
+        {!terug && <button type="button" disabled={actie.bezig} onClick={() => { setMetBon(!metBon); setBon(''); }} style={btnGrijs}>{metBon ? 'Zonder cadeaubon' : 'Met cadeaubon'}</button>}
+        <button type="button" disabled={actie.bezig} onClick={sluit} style={btnGrijs}>Sluiten</button>
+      </div>
+      {metBon && <p style={{ ...stil, margin: '8px 0 0' }}>Duid de bon daarna aan als ingewisseld op het scherm Cadeaubons.</p>}
+    </div>
+  );
+}
+
+// Het kassaticket, met het ordernummer erbij. Op een groot scherm (de kassa) drukt het vanzelf af,
+// op een telefoon enkel als je erom vraagt.
+export function KassaTicket({ ticket, b, nieuw, terug }: { ticket: KassaTicketData; b: Bestelling; nieuw: boolean; terug: () => void }) {
+  const wissel = ticket.teruggeven ?? 0;
+  return (
+    <div>
+      <div role="status" style={{ fontSize: 18, marginBottom: 12 }}>
+        <b>{b.nummer} {b.naam}</b>{nieuw && <> · {ticket.totaal < 0 ? `${euro(-ticket.totaal)} terugbetaald` : `${euro(ticket.totaal)} in de kassa`}{b.status === 'AFGEHAALD' ? ' en afgehaald' : b.saldo > 0 ? `, nog ${euro(b.saldo)} open` : ''}</>}
+        {nieuw && wissel > 0 && <div style={{ fontSize: 24, fontWeight: 800, color: '#15803d' }}>Teruggeven: {euro(wissel)}</div>}
+      </div>
+      <TicketWeergave ticket={{ ...ticket, verkoper: [ticket.verkoper, `bestelling ${b.nummer}`].filter(Boolean).join(' · ') }} autoPrint={nieuw && window.innerWidth >= 900} onNieuw={terug} nieuwLabel="← Terug" />
+    </div>
+  );
+}

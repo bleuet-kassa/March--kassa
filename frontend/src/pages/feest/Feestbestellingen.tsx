@@ -33,16 +33,17 @@ export function Feestbestellingen() {
     try { setAlle(await feest.lijst()); setFout(''); }
     catch (e) { setFout(e instanceof Error ? e.message : 'De bestellingen konden niet geladen worden.'); }
   }, []);
+  const laadMail = useCallback(() => { feest.mailStatus().then((m) => setMailAan(m.geconfigureerd)).catch(() => undefined); }, []);
   useEffect(() => {
     void laad();
     feest.instellingen().then((i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); }).catch(() => undefined);
-    feest.mailStatus().then((m) => setMailAan(m.geconfigureerd)).catch(() => undefined);
-  }, [laad]);
+    laadMail();
+  }, [laad, laadMail]);
   // Een collega kan intussen iets gewijzigd hebben: verversen bij terugkeer naar het overzicht.
   useEffect(() => { if (!id) void laad(); }, [id, tab, laad]);
 
   const vervang = useCallback((b: Bestelling) => setAlle((v) => (v ? (v.some((x) => x.id === b.id) ? v.map((x) => (x.id === b.id ? b : x)) : [...v, b]) : v)), []);
-  const ga = (scherm: string, best?: string, wijzig = false) => { setParams({ scherm, ...(best ? { b: best } : {}), ...(wijzig ? { wijzig: '1' } : {}) }); window.scrollTo({ top: 0 }); };
+  const ga = (scherm: string, best?: string, wijzig = false, vervangen = false) => { setParams({ scherm, ...(best ? { b: best } : {}), ...(wijzig ? { wijzig: '1' } : {}) }, { replace: vervangen }); window.scrollTo({ top: 0 }); };
   const open = (best: string) => ga(tab === 'nieuw' ? 'overzicht' : tab, best);
   const bestaand = wijzigt && id ? alle?.find((b) => b.id === id) : undefined;
 
@@ -58,7 +59,7 @@ export function Feestbestellingen() {
       {adresOntbreekt && tab !== 'instellingen' && <div style={{ background: '#fff7ed', border: '1px solid #fdba74', borderRadius: 8, padding: '10px 12px', marginBottom: 12 }}>Vul eerst het adres en het telefoonnummer van de winkel in. Zonder die gegevens kan je geen bevestigingen sturen. {isAdmin && <button type="button" onClick={() => ga('instellingen')} style={{ ...btnGrijs, marginLeft: 6 }}>Naar de instellingen</button>}</div>}
 
       {id && wijzigt ? (
-        bestaand ? <Formulier key={id} bestaand={bestaand} alle={alle ?? []} sluit={() => ga(tab, id)} bewaard={(b) => { vervang(b); ga(tab, b.id); }} /> : !fout && <p>Laden…</p>
+        bestaand ? <Formulier key={id} bestaand={bestaand} alle={alle ?? []} sluit={() => ga(tab, id, false, true)} bewaard={(b) => { vervang(b); ga(tab, b.id, false, true); }} /> : !fout && <p>Laden…</p>
       ) : id ? (
         <Detail key={id} id={id} extras={extras} veranderd={vervang} terug={() => ga(tab)} wijzigen={(b) => { vervang(b); ga(tab, b.id, true); }} />
       ) : tab === 'nieuw' ? (
@@ -69,7 +70,7 @@ export function Feestbestellingen() {
           <Tickets maakVan={(t) => { setTicket(t); setNet(null); ga('nieuw'); }} />
         </>
       ) : tab === 'instellingen' ? (
-        <Instellen isAdmin={isAdmin} bewaard={(i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); }} />
+        <Instellen isAdmin={isAdmin} mailGewijzigd={laadMail} bewaard={(i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); }} />
       ) : !alle ? (!fout && <p>Laden…</p>)
         : tab === 'afhalen' ? <Afhalen alle={alle} vervang={vervang} open={open} herlaad={laad} />
         : tab === 'keuken' ? <Keuken alle={alle} open={open} />

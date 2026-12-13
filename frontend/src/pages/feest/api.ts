@@ -1,9 +1,11 @@
+import type { Ticket as KassaTicketData } from '../../api/client';
+
 // Koppeling met de server voor de feestbestellingen. Het token gaat automatisch mee (auth.ts).
 
 export type Lijn = { id?: string; productId: string | null; naam: string; aantal: number; eenheid: string; prijs: number; totaal: number; isExtra: boolean; geschat: boolean };
 export type Betaling = {
   id: string; bedrag: number; datum: string; wijze: string | null; inKassa: boolean; verkoopId: string | null;
-  ticket: { datum: string; totaal: number; betaalwijze: string | null } | null; notitie: string | null; door: string | null; probleem: string | null;
+  ticket: { datum: string; totaal: number; betaalwijze: string | null; hier: boolean } | null; notitie: string | null; door: string | null; probleem: string | null;
 };
 export type Status = 'NIEUW' | 'BEVESTIGD' | 'KLAAR' | 'AFGEHAALD' | 'GEANNULEERD';
 export type Bestelling = {
@@ -34,15 +36,18 @@ export type Keuken = {
 };
 export type BetalingInvoer = { bedrag: number | string; datum?: string; wijze?: string | null; inKassa?: boolean; verkoopId?: string | null; notitie?: string; sleutel?: string; forceer?: boolean };
 
+export type InnenInvoer = { bedrag?: number; saldo?: number; betalingId?: string; betalingen: { betaalwijze: string; bedrag: number }[]; sleutel: string; meegeven?: boolean; forceer?: boolean };
+export type MailInstelling = { werkt: boolean; bron: 'KASSA' | 'RENDER' | null; afzender: string | null; opnieuw: boolean; host: string; port: number; mailbox: string; naam: string; op: string | null; door: string | null; combell: { host: string; port: number } };
+
 // Fout van de server; kanForceren = het scherm mag "toch doen" voorstellen.
 export class FeestFout extends Error {
   constructor(message: string, readonly status: number, readonly code: string | null, readonly kanForceren: boolean) { super(message); }
 }
 
-async function roep<T>(methode: string, pad: string, body?: unknown): Promise<T> {
+async function roep<T>(methode: string, pad: string, body?: unknown, basis = '/api/feest'): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/api/feest${pad}`, { method: methode, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+    res = await fetch(`${basis}${pad}`, { method: methode, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
   } catch {
     throw new FeestFout('Geen verbinding met de server. Kijk je internet na en probeer opnieuw.', 0, null, false);
   }
@@ -59,6 +64,7 @@ export const feest = {
   wijzig: (id: string, b: unknown) => roep<Bestelling>('PUT', `/${q(id)}`, b),
   status: (id: string, status: string, forceer = false) => roep<Bestelling>('POST', `/${q(id)}/status`, { status, forceer }),
   extra: (id: string, productId: string, aantal: number) => roep<Bestelling>('POST', `/${q(id)}/extra`, { productId, aantal }),
+  innen: (id: string, i: InnenInvoer) => roep<{ bestelling: Bestelling; ticket: KassaTicketData }>('POST', `/${q(id)}/innen`, i),
   betaal: (id: string, b: BetalingInvoer) => roep<Bestelling>('POST', `/${q(id)}/betalingen`, b),
   wijzigBetaling: (id: string, bid: string, b: { inKassa?: boolean; verkoopId?: string | null; forceer?: boolean }) => roep<Bestelling>('PATCH', `/${q(id)}/betalingen/${q(bid)}`, b),
   wisBetaling: (id: string, bid: string) => roep<Bestelling>('DELETE', `/${q(id)}/betalingen/${q(bid)}`),
@@ -78,6 +84,13 @@ export const feest = {
   tickets: (bedrag: string) => roep<Ticket[]>('GET', `/tickets?bedrag=${q(bedrag)}`),
   openTickets: () => roep<Ticket[]>('GET', '/tickets/open'),
   ticketGewoon: (id: string, gewoon: boolean) => roep<{ ok: true }>('POST', `/tickets/${q(id)}/gewoon`, { gewoon }),
+};
+
+// De mailbox van de kassa (enkel beheerder).
+export const mailbox = {
+  lees: () => roep<MailInstelling>('GET', '/instelling', undefined, '/api/mail'),
+  bewaar: (i: { mailbox: string; wachtwoord: string; naam: string; host: string; port: number; testNaar: string }) => roep<MailInstelling>('PUT', '/instelling', i, '/api/mail'),
+  wis: () => roep<MailInstelling>('DELETE', '/instelling', undefined, '/api/mail'),
 };
 
 export async function downloadExcel(): Promise<void> {

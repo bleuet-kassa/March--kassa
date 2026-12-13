@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getTicket, type Ticket as KassaTicketData } from '../../api/client';
+import { Innen, KassaTicket } from './Innen';
 import { feest, type Artikel, type Bestelling, type Betaling, type Bevestiging, type Extra } from './api';
 import {
   aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inp, kaart, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, WIJZEN,
@@ -8,6 +10,7 @@ import {
 export function Detail({ id, veranderd, wijzigen, terug, extras }: { id: string; veranderd: (b: Bestelling) => void; wijzigen: (b: Bestelling) => void; terug: () => void; extras: Extra[] }) {
   const [b, setB] = useState<Bestelling | null>(null);
   const [fout, setFout] = useState('');
+  const [ticket, setTicket] = useState<{ t: KassaTicketData; nieuw: boolean } | null>(null);
   const actie = useActie();
   const neem = useCallback((x: Bestelling) => { setB(x); veranderd(x); }, [veranderd]);
   useEffect(() => {
@@ -18,6 +21,7 @@ export function Detail({ id, veranderd, wijzigen, terug, extras }: { id: string;
   }, [id]);
 
   if (!b) return <div><button type="button" onClick={terug} style={btnGrijs}>← Terug</button><p style={{ color: fout ? '#b91c1c' : '#6b7280' }}>{fout || 'Laden…'}</p></div>;
+  if (ticket) return <KassaTicket ticket={ticket.t} nieuw={ticket.nieuw} b={b} terug={() => setTicket(null)} />;
   const open = b.status !== 'GEANNULEERD' && b.status !== 'AFGEHAALD';
   const zetStatus = (status: string) => actie.doe(async (forceer) => { neem(await feest.status(b.id, status, forceer)); });
 
@@ -67,7 +71,7 @@ export function Detail({ id, veranderd, wijzigen, terug, extras }: { id: string;
       </section>
 
       {open && <Extras b={b} neem={neem} extras={extras} />}
-      <Betalingen b={b} neem={neem} />
+      <Betalingen b={b} neem={neem} toonTicket={(t, nieuw) => { setTicket({ t, nieuw }); window.scrollTo({ top: 0 }); }} />
       {b.status !== 'GEANNULEERD' && b.status !== 'AFGEHAALD' && <Bevestigen b={b} neem={neem} />}
 
       <details style={kaart}>
@@ -124,8 +128,9 @@ function Extras({ b, neem, extras }: { b: Bestelling; neem: (b: Bestelling) => v
 }
 
 // --- Voorschot en saldo ------------------------------------------------------------------------------
-function Betalingen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void }) {
+function Betalingen({ b, neem, toonTicket }: { b: Bestelling; neem: (b: Bestelling) => void; toonTicket: (t: KassaTicketData, nieuw: boolean) => void }) {
   const [toon, setToon] = useState(false);
+  const [innen, setInnen] = useState<'SALDO' | Betaling | null>(null); // in de kassa inslaan
   const [bedrag, setBedrag] = useState('');
   const [datum, setDatum] = useState(vandaag());
   const [wijze, setWijze] = useState('BANCONTACT');
@@ -137,7 +142,7 @@ function Betalingen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
 
   function open(isTerug: boolean) {
     setTerug(isTerug); setBedrag((isTerug ? Math.max(-b.saldo, 0) : Math.max(b.saldo, 0)).toFixed(2).replace('.', ','));
-    setDatum(vandaag()); setInKassa(true); setSl(sleutel()); setToon(true); actie.wis();
+    setDatum(vandaag()); setInKassa(true); setSl(sleutel()); setInnen(null); setToon(true); actie.wis();
   }
   const bewaar = () => actie.doe(async (forceer) => {
     const n = leesGetal(bedrag);
@@ -156,14 +161,17 @@ function Betalingen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
             <span><b>{p.bedrag < 0 ? `Terugbetaald ${euro(-p.bedrag)}` : euro(p.bedrag)}</b> · {dagKort(p.datum)}{p.wijze ? ` · ${WIJZEN.find(([k]) => k === p.wijze)?.[1]}` : ''}{p.door ? ` · ${p.door}` : ''}</span>
             <span style={rij}>
               {!p.verkoopId && p.bedrag > 0 && <button type="button" onClick={() => setZoekVoor(zoekVoor?.id === p.id ? null : p)} style={btnGrijs}>Kassaticket zoeken</button>}
-              <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`De betaling van ${euro(p.bedrag)} hier wissen? Dat verandert niets in de kassa.`, async () => { neem(await feest.wisBetaling(b.id, p.id)); })} style={btnRood}>Wissen</button>
+              {p.ticket && p.verkoopId && <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { toonTicket(await getTicket(p.verkoopId as string), false); })} style={btnGrijs}>Ticket</button>}
+              {!(p.ticket?.hier && !p.probleem) && <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`De betaling van ${euro(p.bedrag)} hier wissen? Dat verandert niets in de kassa.`, async () => { neem(await feest.wisBetaling(b.id, p.id)); })} style={btnRood}>Wissen</button>}
             </span>
           </div>
           {p.probleem && <div style={{ color: '#b91c1c', fontSize: 14 }}>{p.probleem}. Deze betaling telt niet mee.</div>}
           <div style={stil}>
-            {p.ticket ? `Kassaticket van ${momentTekst(p.ticket.datum)}, ${euro(p.ticket.totaal)}` : p.inKassa ? 'Staat in de kassa, ticket nog niet aangeduid' : <b style={{ color: '#b91c1c' }}>Nog in te slaan aan de kassa</b>}
-            {!p.inKassa && <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { neem(await feest.wijzigBetaling(b.id, p.id, { inKassa: true })); })} style={{ ...btnGrijs, marginLeft: 8 }}>Is nu ingeslagen</button>}
+            {p.ticket ? `Kassaticket van ${momentTekst(p.ticket.datum)}, ${euro(p.ticket.totaal)}` : p.inKassa ? 'Staat in de kassa, ticket nog niet aangeduid' : <b style={{ color: '#b91c1c' }}>Staat nog niet in de kassa</b>}
           </div>
+          {!p.inKassa && !p.probleem && (innen !== 'SALDO' && innen?.id === p.id
+            ? <Innen b={b} betaling={p} sluit={() => setInnen(null)} klaar={(x, t) => { setInnen(null); neem(x); toonTicket(t, true); }} />
+            : <div style={{ ...rij, marginTop: 6 }}><button type="button" onClick={() => { setToon(false); setInnen(p); }} style={btnGroen}>Nu in de kassa inslaan</button><button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { neem(await feest.wijzigBetaling(b.id, p.id, { inKassa: true })); })} style={btnGrijs}>Staat er al in</button></div>)}
           {zoekVoor?.id === p.id && <TicketKiezer bedrag={String(p.bedrag)} sluit={() => setZoekVoor(null)} kies={(t) => void actie.doe(async (forceer) => { neem(await feest.wijzigBetaling(b.id, p.id, { verkoopId: t.id, forceer })); setZoekVoor(null); })} />}
         </div>
       ))}
@@ -172,9 +180,12 @@ function Betalingen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
         <span style={{ color: b.saldo > 0 ? '#9a3412' : b.saldo < 0 ? '#b91c1c' : '#166534' }}>{b.saldo < 0 ? <>Terug te betalen <b>{euro(-b.saldo)}</b></> : <>Nog te betalen <b>{euro(b.saldo)}</b></>}</span>
       </div>
       <ActieMelding actie={actie} />
-      {!toon && (
+      {innen === 'SALDO' && <Innen key={b.saldo} b={b} sluit={() => setInnen(null)} klaar={(x, t) => { setInnen(null); neem(x); toonTicket(t, true); }} />}
+      {!toon && innen !== 'SALDO' && (
         <div style={rij}>
-          {b.saldo > 0 && <button type="button" onClick={() => open(false)} style={btnGroen}>Voorschot of saldo noteren</button>}
+          {b.saldo > 0 && b.status !== 'GEANNULEERD' && <button type="button" onClick={() => { setInnen('SALDO'); actie.wis(); }} style={btnGroen}>Innen in de kassa</button>}
+          {b.saldo < 0 && <button type="button" onClick={() => { setInnen('SALDO'); actie.wis(); }} style={btnGroen}>{euro(-b.saldo)} terugbetalen via de kassa</button>}
+          {b.saldo > 0 && <button type="button" onClick={() => open(false)} style={btnGrijs}>Staat al in de kassa: noteren</button>}
           {b.betaald > 0 && <button type="button" onClick={() => open(true)} style={btnGrijs}>Terugbetaling noteren</button>}
         </div>
       )}
@@ -186,7 +197,7 @@ function Betalingen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
             <label style={lab}>Hoe<select value={wijze} onChange={(e) => setWijze(e.target.value)} style={inp}>{WIJZEN.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
           </div>
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '10px 0', fontSize: 15 }}><input type="checkbox" checked={inKassa} onChange={(e) => setInKassa(e.target.checked)} />Dit staat al in de kassa</label>
-          <p style={{ ...stil, margin: '0 0 10px' }}>Dit scherm houdt enkel bij wat betaald is. Het geld zelf sla je in aan de kassa.</p>
+          <p style={{ ...stil, margin: '0 0 10px' }}>{inKassa ? 'Hiermee noteer je enkel een betaling die al met een kassaticket ingeslagen is. Er komt niets bij in de kassa.' : 'De betaling wordt genoteerd. Daarna sla je ze hier in met de knop Nu in de kassa inslaan.'}</p>
           <div style={rij}><button type="button" disabled={actie.bezig} onClick={() => void bewaar()} style={btnGroen}>{actie.bezig ? 'Bewaren…' : 'Bewaar'}</button><button type="button" onClick={() => setToon(false)} style={btnGrijs}>Sluiten</button></div>
         </div>
       )}
@@ -232,7 +243,7 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
             <button type="button" onClick={() => setViaVraag('TELEFOON')} style={btnGrijs}>Via telefoon bevestigd</button>
             <button type="button" onClick={() => setToon(!toon)} style={btnGrijs}>{toon ? 'Voorbeeld verbergen' : 'Voorbeeld bekijken'}</button>
           </div>
-          {b.email && data && !data.mailAan && <p style={{ ...stil, margin: '8px 0 0' }}>De mailserver van de kassa is nog niet ingesteld. Intussen opent deze knop je eigen mailprogramma met de tekst al ingevuld.</p>}
+          {b.email && data && !data.mailAan && <p style={{ ...stil, margin: '8px 0 0' }}>De kassa kan nog niet zelf mailen: een beheerder stelt de mailbox in bij Instellingen. Intussen opent deze knop je eigen mailprogramma met de tekst al ingevuld.</p>}
           {viaVraag && (
             <div style={{ background: '#fff7ed', border: '1px solid #fdba74', borderRadius: 8, padding: '10px 12px', marginTop: 10 }}>
               <div style={{ marginBottom: 8 }}>{viaVraag === 'TELEFOON' ? 'Heb je de klant dag, uur en ordernummer doorgegeven?' : viaVraag === 'PAPIER' ? 'Heb je de bevestiging aan de klant gegeven?' : 'Heb je het bericht verstuurd?'}</div>

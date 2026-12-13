@@ -259,7 +259,7 @@ export class LivegangService {
   // Een webshop moet de bestelling bevestigen op een duurzame drager (e-mail), en een
   // herroeping met een ontvangstbevestiging: zonder mailserver gebeurt dat niet.
   private async mailPunt(): Promise<LivegangPunt> {
-    const basis = { sleutel: 'mail', titel: 'E-mail (bevestigingen)', waar: 'Render → Environment: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM', nodig: true };
+    const basis = { sleutel: 'mail', titel: 'E-mail (bevestigingen)', waar: 'Feestbestellingen → Instellingen → Mail vanuit de kassa', nodig: true };
     if (!this.mail.geconfigureerd()) return { ...basis, status: 'ONTBREEKT', uitleg: 'Er is nog geen mailserver ingesteld: klanten krijgen geen bevestiging van hun bestelling per mail, en geen ontvangstbevestiging als ze herroepen. Die moeten ze wel krijgen. Stel de mail van Combell in zodra de mailbox op marché.eu bestaat.' };
     const m = await this.webshop.meldingen();
     const details = [`Afzender: ${m.afzender || '—'}`, `Melding van nieuwe bestellingen naar: ${m.aan ? m.naar.join(', ') || 'geen adres' : 'uit'}`];

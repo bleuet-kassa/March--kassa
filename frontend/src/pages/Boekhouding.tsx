@@ -437,7 +437,7 @@ export function Boekhouding() {
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
               <div style={{ fontWeight: 700 }}>✉️ Rekeningen particulieren per e-mail</div>
               <span style={{ fontSize: 13, color: mailStatus?.geconfigureerd ? '#166534' : '#b45309' }}>
-                {mailStatus?.geconfigureerd ? `e-mail ingesteld (afzender ${mailStatus.afzender ?? ''})` : 'e-mail nog niet ingesteld: zet op Render de variabelen SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS en SMTP_FROM'}
+                {mailStatus?.geconfigureerd ? `e-mail ingesteld (afzender ${mailStatus.afzender ?? ''})` : 'e-mail nog niet ingesteld: zie Feestbestellingen → Instellingen → Mail vanuit de kassa'}
               </span>
               <button onClick={mailAlle} disabled={bezig || !mailStatus?.geconfigureerd || facturen.filter((f) => f.scradaStatus === 'NIET_NODIG' && !f.gemaildOp).length === 0} style={{ ...btn, marginLeft: 'auto' }}>
                 Alle nieuwe rekeningen mailen ({facturen.filter((f) => f.scradaStatus === 'NIET_NODIG' && !f.gemaildOp).length})

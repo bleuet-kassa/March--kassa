@@ -1,24 +1,27 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Betaalwijze, Prisma } from '@prisma/client';
 import * as ExcelJS from 'exceljs';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
+import { SalesService } from '../sales/sales.service';
 import { isAdminRol } from '../common/rechten';
 import { kassadag } from '../common/kassadag';
 import { maakBevestiging, type FeestExtra, type Voorstel } from './bevestiging';
+import { btwCent, nogTeBoeken, perTarief, verdeelOverBtw, type KassaLijn } from './innen';
 import {
-  cent, dagLang, EMAIL, euro, getal, GROEPEN, HERKOMSTEN, inhoudVan, isDatum, lijnCent, plusDagen, plusMinuten, saldoVan, slotTijden,
-  STATUSSEN, TIJD, uurNu, vandaag, verdeel, VIA, weekdagVan, WIJZEN,
+  CASH_LIMIET, cent, dagLang, EMAIL, euro, getal, GROEPEN, HERKOMSTEN, inhoudVan, isDatum, KASSA_WIJZEN, lijnCent, plusDagen, plusMinuten, saldoVan, slotTijden,
+  STATUSSEN, TERUG_WIJZEN, TIJD, uurNu, vandaag, verdeel, VIA, weekdagVan, WIJZEN,
 } from './regels';
 
 // Feestbestellingen: met de hand ingegeven bestellingen van feestmenu's, met ordernummer,
 // tijdslot, voorschot en saldo, en een bevestiging voor de klant.
 //
-// BELANGRIJK: dit onderdeel maakt nooit een Verkoop en raakt de voorraad niet. Het geld komt
-// binnen aan de kassa; hier wordt enkel bijgehouden wat betaald is, met een verwijzing naar het
-// ticket. Zo kan een bestelling nooit dubbel in de dagontvangsten komen.
+// BELANGRIJK: enkel innen() maakt een kassaverkoop (voorschot, saldo of terugbetaling). Al de rest
+// houdt bij wat betaald is, met een verwijzing naar het ticket, en boekt niets. Bij het innen gaat
+// alles wat al in de kassa staat er weer af, zodat een bestelling nooit dubbel in de
+// dagontvangsten komt.
 
-export type Wie = { naam: string | null; rol: string | null };
+export type Wie = { id?: string | null; naam: string | null; rol: string | null };
 type Tx = Prisma.TransactionClient;
 type Instellingen = {
   naam: string; adres: string; plaats: string; telefoon: string; email: string;
@@ -32,7 +35,8 @@ const TICKETS_DAGEN = 75; // zover terug zoeken we kassatickets van feestmenu's
 const SLOT_OPTIES = [10, 15, 20, 30, 60];
 const VOL = { lijnen: { orderBy: { volgorde: 'asc' } }, betalingen: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.FeestbestellingInclude;
 type Vol = Prisma.FeestbestellingGetPayload<{ include: typeof VOL }>;
-type Ticket = { id: string; datum: Date; totaal: number; betaalwijze: string | null; geannuleerd: boolean };
+type Ticket = { id: string; datum: Date; totaal: number; betaalwijze: string | null; geannuleerd: boolean; hier: boolean };
+const SLEUTEL_VERKOOP = 'feest:'; // kassaverkopen die hier ingeslagen werden
 
 const zonderAdressen = (s: string) => s.replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, '[adres]');
 const siteUrl = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://kassa-5w5f.onrender.com').replace(/\/$/, '');
@@ -50,7 +54,7 @@ export class FeestService {
   private readonly log = new Logger(FeestService.name);
   private readonly mailtNu = new Set<string>(); // één server: wat nu verstuurd wordt
 
-  constructor(private prisma: PrismaService, private mail: MailService) {}
+  constructor(private prisma: PrismaService, private mail: MailService, private sales: SalesService) {}
 
   // --- Instellingen ------------------------------------------------------------------------
   // db: binnen een transactie dezelfde verbinding gebruiken. Een tweede verbinding vragen terwijl
@@ -255,20 +259,20 @@ export class FeestService {
     return tx.feestlog.create({ data: { bestellingId, door: wie.naam, tekst: t.slice(0, 1000) } });
   }
 
-  private async ticketsVan(ids: (string | null)[]): Promise<Map<string, Ticket>> {
+  private async ticketsVan(ids: (string | null)[], db: Tx | PrismaService = this.prisma): Promise<Map<string, Ticket>> {
     const uniek = [...new Set(ids.filter((x): x is string => !!x))];
     if (!uniek.length) return new Map();
-    const r = await this.prisma.verkoop.findMany({ where: { id: { in: uniek } }, select: { id: true, datum: true, totaal: true, betaalwijze: true, geannuleerd: true } });
-    return new Map(r.map((v) => [v.id, { id: v.id, datum: v.datum, totaal: Number(v.totaal), betaalwijze: v.betaalwijze ? String(v.betaalwijze) : null, geannuleerd: v.geannuleerd }]));
+    const r = await db.verkoop.findMany({ where: { id: { in: uniek } }, select: { id: true, datum: true, totaal: true, betaalwijze: true, geannuleerd: true, idempotencyKey: true } });
+    return new Map(r.map((v) => [v.id, { id: v.id, datum: v.datum, totaal: Number(v.totaal), betaalwijze: v.betaalwijze ? String(v.betaalwijze) : null, geannuleerd: v.geannuleerd, hier: !!v.idempotencyKey?.startsWith(SLEUTEL_VERKOOP) }]));
   }
 
   private naarBuiten(b: Vol, tickets: Map<string, Ticket>) {
-    const lijnen = b.lijnen.map((l) => ({ id: l.id, productId: l.productId, naam: l.naam, aantal: Number(l.aantal), eenheid: l.eenheid, prijs: Number(l.prijs), totaal: lijnCent(Number(l.prijs), Number(l.aantal)) / 100, isExtra: l.isExtra, geschat: l.geschat }));
+    const lijnen = b.lijnen.map((l) => ({ id: l.id, productId: l.productId, naam: l.naam, aantal: Number(l.aantal), eenheid: l.eenheid, prijs: Number(l.prijs), totaal: lijnCent(Number(l.prijs), Number(l.aantal), l.eenheid) / 100, isExtra: l.isExtra, geschat: l.geschat }));
     // Een betaling op een ticket dat in de kassa geannuleerd of verwijderd werd, telt niet meer.
     const betalingen = b.betalingen.map((p) => {
       const t = p.verkoopId ? tickets.get(p.verkoopId) : undefined;
       const probleem = p.verkoopId && !t ? 'Het kassaticket is verwijderd' : t?.geannuleerd ? 'Het kassaticket is geannuleerd' : null;
-      return { id: p.id, bedrag: Number(p.bedrag), datum: p.datum, wijze: p.wijze, inKassa: p.inKassa, verkoopId: p.verkoopId, ticket: t ? { datum: t.datum, totaal: t.totaal, betaalwijze: t.betaalwijze } : null, notitie: p.notitie, door: p.door, probleem };
+      return { id: p.id, bedrag: Number(p.bedrag), datum: p.datum, wijze: p.wijze, inKassa: p.inKassa, verkoopId: p.verkoopId, ticket: t ? { datum: t.datum, totaal: t.totaal, betaalwijze: t.betaalwijze, hier: t.hier } : null, notitie: p.notitie, door: p.door, probleem };
     });
     const totaalCent = lijnen.reduce((s, l) => s + cent(l.totaal), 0);
     const betaaldCent = betalingen.filter((p) => !p.probleem).reduce((s, p) => s + cent(p.bedrag), 0);
@@ -344,7 +348,7 @@ export class FeestService {
       if (al) return this.een(al.id);
     }
     const ruwBedrag = String(input?.betaling?.bedrag ?? '').trim();
-    const totaal = lijnen.reduce((s: number, l: { prijs: Prisma.Decimal; aantal: Prisma.Decimal }) => s + lijnCent(Number(l.prijs), Number(l.aantal)), 0) / 100;
+    const totaal = lijnen.reduce((s: number, l: { prijs: Prisma.Decimal; aantal: Prisma.Decimal; eenheid: string }) => s + lijnCent(Number(l.prijs), Number(l.aantal), l.eenheid), 0) / 100;
     const betaling = ruwBedrag && ruwBedrag !== '0' ? await this.leesBetaling(input.betaling, totaal, wie) : null;
     try {
       const id = await this.prisma.$transaction(async (tx) => {
@@ -436,7 +440,7 @@ export class FeestService {
     if (b.status === 'GEANNULEERD') throw new BadRequestException('Deze bestelling is geannuleerd. Heropen ze eerst.');
     if (status === b.status) return this.een(id);
     if (status === 'AFGEHAALD' && buiten.saldo > 0 && input?.forceer !== true) throw melding('SALDO_OPEN', `Er staat nog ${euro(buiten.saldo)} open. Toch als afgehaald aanduiden?`, true);
-    if (status === 'GEANNULEERD' && buiten.betaald > 0 && input?.forceer !== true) throw melding('AL_BETAALD', `Deze klant betaalde al ${euro(buiten.betaald)}. Annuleer je, betaal dat dan terug aan de kassa.`, true);
+    if (status === 'GEANNULEERD' && buiten.betaald > 0 && input?.forceer !== true) throw melding('AL_BETAALD', `Deze klant betaalde al ${euro(buiten.betaald)}. Annuleer je, betaal dat dan daarna terug bij "Betaald en saldo".`, true);
     await this.prisma.$transaction(async (tx) => {
       await tx.feestbestelling.update({ where: { id }, data: { status, afgehaaldOp: status === 'AFGEHAALD' ? new Date() : null, versie: { increment: 1 }, gewijzigdDoor: wie.naam } });
       const uitleg: Record<string, string> = { KLAAR: 'Klaargezet', AFGEHAALD: `Afgehaald${buiten.saldo > 0 ? ` met ${euro(buiten.saldo)} open` : ''}`, GEANNULEERD: 'Geannuleerd' };
@@ -445,7 +449,177 @@ export class FeestService {
     return this.een(id);
   }
 
-  // --- Voorschot en betalingen (enkel bijhouden: de kassa boekt) ---------------------------------
+  // --- Innen: voorschot, saldo of terugbetaling als echte kassaverkoop -----------------------------
+  // Alles in één transactie en met de bestelling vergrendeld: de verkoop en de betaling hier
+  // bestaan samen of geen van beide, en twee toestellen kunnen hetzelfde saldo niet dubbel innen.
+  async innen(id: string, input: any, wie: Wie) {
+    const sleutel = tekst(input?.sleutel, 'Sleutel', 80);
+    if (!sleutel) throw new BadRequestException('Laad het scherm opnieuw.');
+    const idempotencyKey = `${SLEUTEL_VERKOOP}${sleutel}`;
+    const verkoopId = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Feestbestelling" WHERE id = ${String(id)} FOR UPDATE`;
+      const b = await tx.feestbestelling.findUnique({ where: { id: String(id) }, include: VOL });
+      if (!b) throw new NotFoundException('Bestelling niet gevonden.');
+      // Dubbele klik, of opnieuw geprobeerd nadat het antwoord verloren ging: hetzelfde ticket terug.
+      const al = await tx.verkoop.findUnique({ where: { idempotencyKey }, select: { id: true } });
+      if (al) {
+        if (!b.betalingen.some((p) => p.verkoopId === al.id)) throw new BadRequestException('Laad het scherm opnieuw.');
+        return al.id;
+      }
+      const tickets = await this.ticketsVan(b.betalingen.map((p) => p.verkoopId), tx);
+      const nu = this.naarBuiten(b, tickets);
+      const telt = nu.betalingen.filter((p) => !p.probleem);
+      const los = telt.filter((p) => !p.inKassa);
+
+      // Wat wordt er geïnd: een bedrag van nu, of een genoteerde betaling die nog in de kassa moet.
+      const noteerde = input?.betalingId ? los.find((p) => p.id === input.betalingId) : undefined;
+      if (input?.betalingId && !noteerde) throw melding('INTUSSEN_GEWIJZIGD', 'Die betaling is intussen al ingeslagen of gewist. Open de bestelling opnieuw.', false);
+      const bedrag = noteerde ? cent(noteerde.bedrag) : cent(Number(String(input?.bedrag ?? '').replace(',', '.')));
+      if (!Number.isFinite(bedrag) || bedrag === 0) throw new BadRequestException('Geef een geldig bedrag.');
+      const saldo = cent(nu.saldo);
+      if (!noteerde) {
+        if (cent(Number(input?.saldo)) !== saldo) throw melding('INTUSSEN_GEWIJZIGD', `Het saldo van ${b.nummer} is intussen ${euro(saldo / 100)}. Er is niets ingeslagen. Open de bestelling opnieuw en kijk na.`, false);
+        if (bedrag > 0 && bedrag > saldo) throw new BadRequestException(`${euro(bedrag / 100)} is meer dan wat nog open staat (${euro(Math.max(saldo, 0) / 100)}).`);
+        if (bedrag < 0 && bedrag < Math.min(saldo, 0)) throw new BadRequestException(`Je kan hooguit ${euro(Math.max(-saldo, 0) / 100)} terugbetalen. Pas eerst de bestelling aan.`);
+      }
+
+      const betalingen = this.leesWijzen(input, bedrag);
+      const { lijnen, afrekening } = await this.kassaLijnen(tx, b, nu, telt.filter((p) => p.inKassa), tickets, bedrag);
+      // Alles wat eerst nagekeken moet worden in één vraag: na "toch doen" komt er niets meer achter.
+      if (input?.forceer !== true) {
+        const nakijken: string[] = [];
+        if (bedrag > 0) {
+          const ticket = await this.zelfdeTicket(tx, bedrag);
+          if (ticket) nakijken.push(`In de kassa staat al een ticket van ${euro(bedrag / 100)} van ${dagLang(kassadag(ticket.datum))} (${ticket.artikels}) dat bij geen enkele bestelling hoort. Is het van deze klant, kies dan Nee en noteer die betaling met dat kassaticket. Anders telt de omzet dubbel.`);
+        }
+        if (!noteerde && bedrag === saldo && los.length) nakijken.push(`Van deze klant staat nog ${euro(los.reduce((s, p) => s + cent(p.bedrag), 0) / 100)} genoteerd dat niet in de kassa staat: sla dat ook nog in.`);
+        if (afrekening && nu.geschat && b.status !== 'GEANNULEERD') nakijken.push('Het gewicht van een artikel is nog bij benadering. Vul het juiste gewicht in via Wijzigen.');
+        if (nakijken.length) throw melding('NAKIJKEN', `${nakijken.join(' ')} Toch ${euro(Math.abs(bedrag) / 100)} ${bedrag < 0 ? 'terugbetalen' : 'inslaan'}?`, true);
+      }
+
+      const onderneming = await tx.onderneming.findFirst({ where: { isImporteur: false }, select: { id: true } });
+      const locatie = await tx.stockLocatie.findFirst({ where: { type: 'WINKEL', actief: true }, select: { id: true } });
+      if (!onderneming || !locatie) throw new NotFoundException('Geen actieve winkel gevonden in de kassa.');
+      const producten = new Map((await tx.product.findMany({ where: { id: { in: [...new Set(lijnen.map((l) => l.productId))] } }, select: { id: true, inkoopprijs: true, vrijePrijs: true, isStatiegeld: true } })).map((p) => [p.id, p]));
+      const v = await tx.verkoop.create({
+        data: {
+          ondernemingId: onderneming.id, locatieId: locatie.id, gebruikerId: wie.id ?? null, kanaal: 'KASSA', betaalwijze: betalingen[0].betaalwijze, totaal: new Prisma.Decimal(bedrag / 100),
+          idempotencyKey, bestelnummer: b.nummer, bestelNaam: `${b.nummer} ${b.naam}`,
+          lijnen: { create: lijnen.map((l) => ({ productId: l.productId, aantal: new Prisma.Decimal(l.aantal), eenheidsprijs: new Prisma.Decimal(l.prijsCent / 100), lijnTotaal: new Prisma.Decimal(l.totaalCent / 100), inkoopprijs: producten.get(l.productId)?.inkoopprijs ?? null, btwPercentage: new Prisma.Decimal(l.pct), btwBedrag: new Prisma.Decimal(btwCent(l.totaalCent, l.pct) / 100) })) },
+          betalingen: { create: betalingen.map((p) => ({ betaalwijze: p.betaalwijze, bedrag: new Prisma.Decimal(p.cent / 100) })) },
+        },
+        select: { id: true },
+      });
+      // Voorraad, zoals bij elke kassaverkoop: een vrij bedrag (het voorschot) heeft er geen.
+      for (const l of lijnen) {
+        const p = producten.get(l.productId);
+        if (!p || p.vrijePrijs || p.isStatiegeld) continue;
+        await tx.voorraad.upsert({ where: { productId_locatieId: { productId: l.productId, locatieId: locatie.id } }, create: { productId: l.productId, locatieId: locatie.id, aantal: new Prisma.Decimal(-l.aantal) }, update: { aantal: { decrement: l.aantal } } });
+      }
+      const wijze = String(betalingen[0].betaalwijze);
+      if (noteerde) await tx.feestbetaling.update({ where: { id: noteerde.id }, data: { verkoopId: v.id, inKassa: true, wijze } });
+      else await tx.feestbetaling.create({ data: { bestellingId: b.id, sleutel, bedrag: new Prisma.Decimal(bedrag / 100), datum: vandaag(), wijze, inKassa: true, verkoopId: v.id, door: wie.naam } });
+      await this.schrijf(tx, b.id, wie, `${bedrag < 0 ? 'Terugbetaald' : afrekening ? 'Afgerekend' : 'Voorschot'} in de kassa: ${euro(Math.abs(bedrag) / 100)} (${betalingen.map((p) => String(p.betaalwijze).toLowerCase()).join(' en ')})`);
+      if (input?.meegeven === true && !['GEANNULEERD', 'AFGEHAALD'].includes(b.status)) {
+        await tx.feestbestelling.update({ where: { id: b.id }, data: { status: 'AFGEHAALD', afgehaaldOp: new Date(), versie: { increment: 1 }, gewijzigdDoor: wie.naam } });
+        await this.schrijf(tx, b.id, wie, 'Afgehaald');
+      }
+      return v.id;
+    }, { timeout: 20_000, maxWait: 10_000 });
+    return { bestelling: await this.een(id), ticket: await this.sales.ticket(verkoopId) };
+  }
+
+  // Een kassaticket met precies dit bedrag, met feestartikels of een vrij bedrag erop, dat nog bij
+  // geen bestelling hoort: misschien betaalde de klant al en werd dat hier nog niet genoteerd.
+  private async zelfdeTicket(tx: Tx, bedrag: number): Promise<{ datum: Date; artikels: string } | null> {
+    const rijen = await tx.verkoop.findMany({
+      where: { kanaal: 'KASSA', geannuleerd: false, betaalwijze: { not: null }, totaal: new Prisma.Decimal(bedrag / 100), datum: { gte: new Date(`${plusDagen(vandaag(), -TICKETS_DAGEN)}T00:00:00Z`) }, lijnen: { some: { product: { OR: [{ afdeling: { naam: AFDELING } }, { vrijePrijs: true }] } } } },
+      select: { id: true, datum: true, lijnen: { select: { aantal: true, product: { select: { naam: true } } } } }, orderBy: { datum: 'desc' }, take: 200,
+    });
+    const ids = rijen.map((r) => r.id);
+    const bezet = new Set([...(await tx.feestbetaling.findMany({ where: { verkoopId: { in: ids } }, select: { verkoopId: true } })), ...(await tx.feestTicketGewoon.findMany({ where: { verkoopId: { in: ids } }, select: { verkoopId: true } }))].map((x) => x.verkoopId));
+    const t = rijen.find((r) => !bezet.has(r.id));
+    return t ? { datum: t.datum, artikels: t.lijnen.slice(0, 3).map((l) => `${getal(Number(l.aantal))} × ${l.product.naam}`).join(', ') } : null;
+  }
+
+  // Eén betaalwijze voor alles, of twee delen (bv. een cadeaubon en de rest met Bancontact).
+  private leesWijzen(input: any, bedrag: number): { betaalwijze: Betaalwijze; cent: number }[] {
+    const mag: readonly string[] = bedrag < 0 ? TERUG_WIJZEN : KASSA_WIJZEN;
+    const ruw = (Array.isArray(input?.betalingen) && input.betalingen.length ? input.betalingen : [{ betaalwijze: input?.betaalwijze, bedrag: bedrag / 100 }]) as { betaalwijze?: unknown; bedrag?: unknown }[];
+    if (ruw.length > 2) throw new BadRequestException('Je kan hooguit twee betaalwijzen combineren.');
+    const uit = ruw.map((p) => ({ betaalwijze: String(p?.betaalwijze ?? '') as Betaalwijze, cent: cent(Number(p?.bedrag)) }));
+    if (uit.some((p) => !mag.includes(p.betaalwijze))) throw new BadRequestException(bedrag < 0 ? 'Geld teruggeven kan cash of met een overschrijving.' : 'Kies hoe de klant betaalt.');
+    if (uit.some((p) => !Number.isFinite(p.cent) || p.cent === 0 || Math.sign(p.cent) !== Math.sign(bedrag)) || uit.reduce((s, p) => s + p.cent, 0) !== bedrag) throw new BadRequestException(`De delen zijn samen niet gelijk aan ${euro(Math.abs(bedrag) / 100)}.`);
+    if (uit.filter((p) => p.betaalwijze === 'CASH').reduce((s, p) => s + p.cent, 0) > CASH_LIMIET * 100) throw new BadRequestException(`Cash betalen mag wettelijk tot ${euro(CASH_LIMIET)}.`);
+    return uit;
+  }
+
+  // De ticketlijnen voor dit bedrag. Is daarmee alles betaald, dan de hele bestelling min wat al in
+  // de kassa staat; anders een voorschot.
+  private async kassaLijnen(tx: Tx, b: Vol, nu: ReturnType<FeestService['naarBuiten']>, inKassa: { bedrag: number; verkoopId: string | null }[], tickets: Map<string, Ticket>, bedrag: number): Promise<{ lijnen: KassaLijn[]; afrekening: boolean }> {
+    const prod = new Map((await tx.product.findMany({ where: { id: { in: b.lijnen.map((l) => l.productId).filter((x): x is string => !!x) } }, select: { id: true, btwTarief: { select: { percentage: true } } } })).map((p) => [p.id, Number(p.btwTarief.percentage)]));
+    const besteld: KassaLijn[] = [];
+    const zonder: string[] = [];
+    for (const l of nu.lijnen) {
+      const pct = l.productId ? prod.get(l.productId) : undefined;
+      if (l.productId && pct !== undefined) besteld.push({ productId: l.productId, aantal: l.aantal, prijsCent: cent(l.prijs), totaalCent: cent(l.totaal), pct });
+      else if (cent(l.totaal) !== 0) zonder.push(l.naam);
+    }
+    const geannuleerd = b.status === 'GEANNULEERD';
+    const doel = geannuleerd ? 0 : cent(nu.totaal);
+    const afrekening = inKassa.reduce((s, p) => s + cent(p.bedrag), 0) + bedrag === doel;
+    if (afrekening && zonder.length && !geannuleerd) throw new BadRequestException(`"${zonder[0]}" is geen artikel uit de kassa, dus de kassa kent de btw niet. Kies via Wijzigen een artikel uit de kassa, of sla het bedrag in aan de kassa zelf en noteer het hier.`);
+    const btwBesteld = perTarief(besteld);
+    if (![...btwBesteld.values()].some((c) => c > 0)) throw new BadRequestException('Er staat geen artikel uit de kassa in deze bestelling, dus de kassa kent de btw niet. Kies via Wijzigen een artikel uit de kassa.');
+    const voorschot = async (delen: Map<number, number>): Promise<KassaLijn[]> => {
+      const uit: KassaLijn[] = [];
+      for (const [pct, c] of delen) uit.push({ productId: await this.voorschotProduct(tx, pct), aantal: Math.sign(c), prijsCent: Math.abs(c), totaalCent: c, pct });
+      return uit;
+    };
+    if (!afrekening) return { lijnen: await voorschot(verdeelOverBtw(bedrag, btwBesteld)), afrekening };
+
+    // Wat al in de kassa staat. Is een ticket helemaal van deze bestelling, dan precies die lijnen;
+    // anders het betaalde bedrag, met de btw van dat ticket (of van de bestelling als het niet gekend is).
+    const geboekt: KassaLijn[] = [];
+    for (const vid of new Set(inKassa.map((p) => p.verkoopId))) {
+      const mijn = inKassa.filter((p) => p.verkoopId === vid).reduce((s, p) => s + cent(p.bedrag), 0);
+      const t = vid ? tickets.get(vid) : undefined;
+      if (!vid || !t) { if (mijn) geboekt.push(...await voorschot(verdeelOverBtw(mijn, btwBesteld))); continue; }
+      const rijen = (await tx.verkoopLijn.findMany({ where: { verkoopId: vid }, select: { productId: true, aantal: true, eenheidsprijs: true, lijnTotaal: true, btwPercentage: true } }))
+        .map((l): KassaLijn => ({ productId: l.productId, aantal: Number(l.aantal), prijsCent: cent(Number(l.eenheidsprijs)), totaalCent: l.lijnTotaal != null ? cent(Number(l.lijnTotaal)) : Math.round(cent(Number(l.eenheidsprijs)) * Number(l.aantal)), pct: Number(l.btwPercentage) }));
+      const anderen = await tx.feestbetaling.count({ where: { verkoopId: vid, bestellingId: { not: b.id } } });
+      if (!anderen && mijn === cent(t.totaal) && rijen.reduce((s, l) => s + l.totaalCent, 0) === mijn) geboekt.push(...rijen);
+      else if (mijn) geboekt.push(...await voorschot(verdeelOverBtw(mijn, [...perTarief(rijen).values()].some((c) => c > 0) ? perTarief(rijen) : btwBesteld)));
+    }
+    const { lijnen, rest } = nogTeBoeken(geannuleerd ? [] : besteld, geboekt);
+    lijnen.push(...await voorschot(rest));
+    if (!lijnen.length || lijnen.reduce((s, l) => s + l.totaalCent, 0) !== bedrag) throw new BadRequestException('Het bedrag klopt niet met de bestelling. Er is niets ingeslagen. Open de bestelling opnieuw.');
+    return { lijnen, afrekening };
+  }
+
+  // Een product per btw-tarief voor voorschotten: vrij bedrag (geen voorraad) en niet actief, zodat
+  // het niet tussen de artikels van de kassa of de webshop staat.
+  private async voorschotProduct(tx: Tx, pct: number): Promise<string> {
+    const interneCode = `FEESTVOORSCHOT-${pct}`;
+    const vind = () => tx.product.findUnique({ where: { interneCode }, select: { id: true } });
+    const al = await vind();
+    if (al) return al.id;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(7314, 1)`;
+    const intussen = await vind();
+    if (intussen) return intussen.id;
+    const tarief = await tx.btwTarief.findFirst({ where: { percentage: pct }, orderBy: { actief: 'desc' }, select: { id: true } });
+    if (!tarief) throw new BadRequestException(`Geen btw-tarief van ${pct}% gevonden in de kassa.`);
+    const categorie = await tx.categorie.findFirst({ where: { naam: { equals: 'Voorschotten', mode: 'insensitive' } }, select: { id: true } }) ?? await tx.categorie.create({ data: { naam: 'Voorschotten' }, select: { id: true } });
+    return (await tx.product.create({ data: { naam: `Voorschot feestbestelling ${getal(pct)}%`, interneCode, verkoopprijs: 0, vrijePrijs: true, actief: false, webshopZichtbaar: false, thtNodig: false, btwTariefId: tarief.id, categorieId: categorie.id }, select: { id: true } })).id;
+  }
+
+  // Een betaling die hier in de kassa ingeslagen werd, hoort bij haar ticket: enkel samen weg.
+  private async nietVanHier(p: { verkoopId: string | null }) {
+    const t = p.verkoopId ? (await this.ticketsVan([p.verkoopId])).get(p.verkoopId) : undefined;
+    if (t?.hier && !t.geannuleerd) throw new BadRequestException('Deze betaling staat met een ticket in de kassa. Annuleer dat ticket in de kassa bij Verkopen, dan telt ze hier ook niet meer mee.');
+  }
+
+  // --- Betalingen die al in de kassa staan (enkel bijhouden) ----------------------------------------
   private async leesBetaling(p: any, open: number, wie: Wie) {
     const bedrag = Math.round(Number(String(p?.bedrag ?? '').replace(',', '.')) * 100) / 100;
     if (!Number.isFinite(bedrag) || bedrag === 0 || Math.abs(bedrag) > 99999) throw new BadRequestException('Geef een geldig bedrag.');
@@ -493,6 +667,7 @@ export class FeestService {
     const p = await this.prisma.feestbetaling.findFirst({ where: { id: betalingId, bestellingId: id } });
     if (!p) throw new NotFoundException('Betaling niet gevonden.');
     const verkoopId = input?.verkoopId === undefined ? p.verkoopId : tekst(input.verkoopId, 'Ticket', 60);
+    if (verkoopId !== p.verkoopId) await this.nietVanHier(p);
     if (verkoopId && verkoopId !== p.verkoopId) await this.controleerTicket(verkoopId, Number(p.bedrag), p.id, input?.forceer === true);
     const inKassa = verkoopId ? true : input?.inKassa === undefined ? p.inKassa : input.inKassa === true;
     await this.prisma.$transaction(async (tx) => {
@@ -505,6 +680,7 @@ export class FeestService {
   async wisBetaling(id: string, betalingId: string, wie: Wie) {
     const p = await this.prisma.feestbetaling.findFirst({ where: { id: betalingId, bestellingId: id } });
     if (!p) return this.een(id);
+    await this.nietVanHier(p);
     await this.prisma.$transaction(async (tx) => {
       await tx.feestbetaling.deleteMany({ where: { id: p.id } });
       await this.schrijf(tx, id, wie, `Betaling van ${euro(Number(p.bedrag))} (${p.datum}) hier gewist`);
@@ -609,7 +785,7 @@ export class FeestService {
       const { problemen, bevestiging, inst } = await this.bouw(b);
       if (!bevestiging) throw new BadRequestException(problemen.join(' '));
       if (!b.email) throw new BadRequestException('Deze klant heeft geen e-mailadres.');
-      if (!this.mail.geconfigureerd()) throw new BadRequestException('De mailserver is nog niet ingesteld. Gebruik intussen je eigen mailprogramma, WhatsApp of sms.');
+      if (!this.mail.geconfigureerd()) throw new BadRequestException('De mail is nog niet ingesteld. Een beheerder doet dat bij Instellingen. Gebruik intussen je eigen mailprogramma, WhatsApp of sms.');
       const inhoud = inhoudVan(b);
       if (b.bevestigdVia === 'MAIL' && b.bevestigdOp && b.bevestigdInhoud === inhoud && Date.now() - b.bevestigdOp.getTime() < 2 * 60 * 1000) return this.een(id); // dubbele klik
       try {
@@ -632,7 +808,7 @@ export class FeestService {
     if (!EMAIL.test(adres)) throw new BadRequestException('Geef een geldig e-mailadres.');
     const { problemen, bevestiging, inst } = await this.bouw(await this.vol(id));
     if (!bevestiging) throw new BadRequestException(problemen.join(' '));
-    if (!this.mail.geconfigureerd()) throw new BadRequestException('De mailserver is nog niet ingesteld (SMTP op Render).');
+    if (!this.mail.geconfigureerd()) throw new BadRequestException('De mail is nog niet ingesteld. Een beheerder doet dat bij Instellingen.');
     try {
       await this.mail.verstuur({ naar: adres, onderwerp: `[TEST] ${bevestiging.onderwerp}`, html: bevestiging.html, tekst: bevestiging.tekst, antwoordAan: inst.email || undefined });
     } catch (e) {

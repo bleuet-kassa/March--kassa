@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { Ticket as KassaTicketData } from '../../api/client';
+import { Innen, KassaTicket } from './Innen';
 import { feest, type Bestelling, type Keuken as KeukenData, type Ticket } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, lab, momentTekst, rij, sleutel, stil, useActie, vandaag, WIJZEN,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, lab, momentTekst, rij, stil, useActie, vandaag,
 } from './basis';
 
 const dagenMet = (alle: Bestelling[]) => [...new Set(alle.filter((b) => b.status !== 'GEANNULEERD' && b.afhaalDag).map((b) => b.afhaalDag as string))].sort();
@@ -12,7 +14,8 @@ export function Afhalen({ alle, vervang, open, herlaad }: { alle: Bestelling[]; 
   const [dag, setDag] = useState(() => dagen.find((d) => d >= vandaag()) ?? vandaag());
   const [zoek, setZoek] = useState('');
   const [toonWeg, setToonWeg] = useState(false);
-  const [betaal, setBetaal] = useState<{ id: string; sleutel: string } | null>(null);
+  const [betaal, setBetaal] = useState<string | null>(null); // van deze bestelling wordt het saldo geïnd
+  const [ticket, setTicket] = useState<{ t: KassaTicketData; b: Bestelling } | null>(null);
   const actie = useActie();
   // Op een tablet die de hele dag openstaat: zelf bijwerken.
   useEffect(() => { const t = setInterval(() => { void herlaad(); }, 60_000); return () => clearInterval(t); }, [herlaad]);
@@ -23,6 +26,7 @@ export function Afhalen({ alle, vervang, open, herlaad }: { alle: Bestelling[]; 
     .sort((a, b) => (a.afhaalTijd ?? '99').localeCompare(b.afhaalTijd ?? '99') || a.nummer.localeCompare(b.nummer, 'nl', { numeric: true }));
   const uren = [...new Set(lijst.map((b) => b.afhaalTijd ?? ''))];
   const weg = van.filter((b) => b.status === 'AFGEHAALD').length;
+  if (ticket) return <KassaTicket ticket={ticket.t} b={ticket.b} nieuw terug={() => { setTicket(null); setZoek(''); }} />;
 
   return (
     <div>
@@ -50,19 +54,14 @@ export function Afhalen({ alle, vervang, open, herlaad }: { alle: Bestelling[]; 
                   {b.allergieen && <div style={{ color: '#b91c1c', fontWeight: 700 }}>Allergieën: {b.allergieen}</div>}
                   <div style={{ margin: '6px 0', fontSize: 15 }}>{b.lijnen.map((l) => <div key={l.id}><b>{aantalTekst(l)}</b> {l.naam}{l.isExtra ? ' (extra)' : ''}</div>)}</div>
                   {b.opmerking && <div style={{ ...stil, whiteSpace: 'pre-wrap' }}>{b.opmerking}</div>}
-                  {klaar ? <div style={rij}><b>Afgehaald</b><button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => vervang(await feest.status(b.id, 'HEROPEN')))} style={btnGrijs}>Toch niet</button></div> : betaal?.id === b.id ? (
-                    <div style={{ background: '#fff7ed', borderRadius: 8, padding: 10 }}>
-                      <div style={{ marginBottom: 8 }}>Sla <b>{euro(b.saldo)}</b> in aan de kassa. Hoe betaalde de klant?</div>
-                      <div style={rij}>
-                        {WIJZEN.slice(0, 2).map(([k, n]) => <button type="button" key={k} disabled={actie.bezig} onClick={() => actie.doe(async () => { vervang(await feest.betaal(b.id, { bedrag: b.saldo, wijze: k, inKassa: true, sleutel: betaal.sleutel })); vervang(await feest.status(b.id, 'AFGEHAALD')); setBetaal(null); return `${b.nummer}: ${euro(b.saldo)} betaald en afgehaald.`; })} style={btnGroen}>{n}</button>)}
-                        <button type="button" onClick={() => setBetaal(null)} style={btnGrijs}>Terug</button>
-                      </div>
-                    </div>
+                  {b.nietInKassa && <button type="button" onClick={() => open(b.id)} style={{ all: 'unset', cursor: 'pointer', color: '#b91c1c', fontWeight: 600, display: 'block', marginBottom: 6, textDecoration: 'underline' }}>Een betaling staat nog niet in de kassa</button>}
+                  {klaar ? <div style={rij}><b>Afgehaald</b><button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => vervang(await feest.status(b.id, 'HEROPEN')))} style={btnGrijs}>Toch niet</button></div> : betaal === b.id ? (
+                    <Innen key={b.saldo} b={b} meegeven vast sluit={() => setBetaal(null)} klaar={(x, kt) => { vervang(x); setBetaal(null); setTicket({ t: kt, b: x }); window.scrollTo({ top: 0 }); }} />
                   ) : (
                     <div style={rij}>
                       {b.status !== 'KLAAR' && <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => vervang(await feest.status(b.id, 'KLAAR')))} style={btnGrijs}>Klaargezet</button>}
                       {b.saldo > 0
-                        ? <button type="button" onClick={() => setBetaal({ id: b.id, sleutel: sleutel() })} style={btnBlauw}>Saldo {euro(b.saldo)} betalen en meegeven</button>
+                        ? <button type="button" onClick={() => { actie.wis(); setBetaal(b.id); }} style={btnBlauw}>Saldo {euro(b.saldo)} innen en meegeven</button>
                         : <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async (forceer) => { vervang(await feest.status(b.id, 'AFGEHAALD', forceer)); return `${b.nummer} is afgehaald.`; })} style={btnGroen}>Afgehaald</button>}
                     </div>
                   )}

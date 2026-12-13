@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { feest, type Artikel, type Dag, type Extra, type Instellingen } from './api';
+import { MailInstellen } from './MailInstellen';
 import { ActieMelding, BLAUW, btnGrijs, btnGroen, btnRood, dagLang, euro, inp, kaart, kop, lab, rij, sleutel, stil, useActie, useDagen, vandaag } from './basis';
 
 // Instellingen: winkelgegevens op de bevestiging, voorstellen "Heb je al gedacht aan…" en afhaaldagen.
 const SLOTS = [10, 15, 20, 30, 60];
 
-export function Instellen({ isAdmin, bewaard }: { isAdmin: boolean; bewaard: (i: Instellingen) => void }) {
+export function Instellen({ isAdmin, bewaard, mailGewijzigd }: { isAdmin: boolean; bewaard: (i: Instellingen) => void; mailGewijzigd: () => void }) {
   const [i, setI] = useState<Instellingen | null>(null);
   const [artikels, setArtikels] = useState<Artikel[]>([]);
   const actie = useActie();
@@ -22,6 +23,7 @@ export function Instellen({ isAdmin, bewaard }: { isAdmin: boolean; bewaard: (i:
   return (
     <div>
       {!isAdmin && <p style={{ ...stil, fontSize: 15 }}>Enkel een beheerder kan deze instellingen wijzigen.</p>}
+      {isAdmin && <MailInstellen gewijzigd={mailGewijzigd} />}
       <fieldset disabled={!isAdmin} style={{ border: 'none', padding: 0, margin: 0, minWidth: 0 }}>
         <section style={kaart}>
           <h3 style={kop}>Gegevens op de bevestiging</h3>
