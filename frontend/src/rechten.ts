@@ -21,6 +21,7 @@ export const RECHTEN: { key: string; naam: string; uitleg: string; groep: string
   { key: 'rapporten', naam: 'Rapporten', uitleg: 'Omzet, marges, dashboard', groep: 'Cijfers' },
   { key: 'boekhouding', naam: 'Boekhouding', uitleg: 'Scrada, verkoopfacturen, rekeningen mailen', groep: 'Cijfers' },
   { key: 'instellingen', naam: 'Instellingen', uitleg: 'Onderneming, meldingen', groep: 'Cijfers' },
+  { key: 'overleg', naam: 'Overleg', uitleg: 'Het interne gesprek van de beheerders: alles lezen en meeschrijven', groep: 'Beheer' },
 ];
 export const STANDAARD_RECHTEN = ['kassa', 'verkopen', 'open_rekeningen', 'beheer', 'cadeaubonnen', 'agenda', 'bestellingen'];
 

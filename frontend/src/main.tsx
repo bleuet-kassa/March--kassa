@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
-import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
 import './touchscroll';
 import './mobile.css'; // smartphone-weergave (compacte navigatie, scrollende tabellen, grotere tikdoelen)
 import { Kassa } from './pages/Kassa';
@@ -26,6 +26,8 @@ import { MijnRooster } from './pages/MijnRooster';
 import { Klantrekeningen } from './pages/Klantrekeningen';
 import { Voorraad } from './pages/Voorraad';
 import { Feestbestellingen } from './pages/feest/Feestbestellingen';
+import { Overleg } from './pages/overleg/Overleg';
+import { OverlegKnop } from './pages/overleg/OverlegKnop';
 import { PublicSite } from './site/PublicSite';
 import { WebshopPubliek } from './site/WebshopPubliek';
 import { Juridisch } from './site/Juridisch';
@@ -146,6 +148,12 @@ function StaffApp() {
     return () => document.removeEventListener('click', buiten);
   }, []);
 
+  // Overleg: een venster naast het scherm waar je bezig bent, of een eigen pagina (vanuit een melding).
+  const [overlegOpen, setOverlegOpen] = useState(false);
+  const opOverlegPagina = /^\/kassa\/overleg\/?$/.test(useLocation().pathname);
+  const ganaar = useNavigate();
+  useEffect(() => { setOverlegOpen(false); }, [verkoper?.id]); // iemand anders meldt zich aan: venster dicht
+
   // Toegangen verversen bij het openen van de app, zodat een wijziging op het
   // Personeel-scherm meteen geldt zonder opnieuw in te loggen.
   useEffect(() => {
@@ -183,6 +191,7 @@ function StaffApp() {
         {mag('open_rekeningen') && <Link to="/kassa/open-rekeningen">Open rekeningen</Link>}
         {(mag('open_rekeningen') || mag('rekeningen')) && <Link to="/kassa/klantrekeningen">Klantrekeningen</Link>}
         {mag('agenda') && <Link to="/kassa/agenda">Agenda</Link>}
+        {mag('overleg') && <OverlegKnop open={overlegOpen || opOverlegPagina} klik={() => (opOverlegPagina ? ganaar('/kassa') : setOverlegOpen(!overlegOpen))} />}
         {/* Eigen uurrooster: voor iedereen met een persoonlijk account. */}
         <Link to="/kassa/mijn-rooster">Mijn rooster</Link>
         {mag('planning') && <Link to="/kassa/planning">Planning</Link>}
@@ -217,6 +226,7 @@ function StaffApp() {
           Afmelden
         </button>
       </nav>
+      {mag('overleg') && overlegOpen && !opOverlegPagina && <Overleg modus="paneel" sluit={() => setOverlegOpen(false)} />}
       <main style={{ padding: 16 }}>
         <Routes>
           {/* Elke route is afgeschermd per toegang (ook als iemand de URL rechtstreeks intikt); de server dwingt het ook af. */}
@@ -228,6 +238,7 @@ function StaffApp() {
           <Route path="cadeaubonnen" element={mag('cadeaubonnen') ? <Cadeaubonnen /> : geenToegang} />
           <Route path="open-rekeningen" element={mag('open_rekeningen') ? <OpenRekeningen /> : geenToegang} />
           <Route path="agenda" element={mag('agenda') ? <Agenda /> : geenToegang} />
+          <Route path="overleg" element={mag('overleg') ? <Overleg modus="pagina" sluit={() => ganaar('/kassa')} /> : geenToegang} />
           <Route path="klantrekeningen" element={mag('open_rekeningen') || mag('rekeningen') ? <Klantrekeningen /> : geenToegang} />
           <Route path="klantrekeningen/:sleutel" element={mag('open_rekeningen') || mag('rekeningen') ? <Klantrekeningen /> : geenToegang} />
           <Route path="mijn-rooster" element={<MijnRooster />} />

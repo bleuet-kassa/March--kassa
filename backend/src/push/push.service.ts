@@ -1,7 +1,9 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { GebruikerRol } from '@prisma/client';
+import { GebruikerRol, type PushAbonnement } from '@prisma/client';
 import * as webpush from 'web-push';
 import { PrismaService } from '../prisma/prisma.service';
+
+type Melding = { titel: string; tekst: string; url: string; tag?: string };
 
 // Pushmeldingen naar de smartphone van de beheerder(s) (Web Push / VAPID).
 // De VAPID-sleutels maakt de server eenmalig zelf aan en bewaart ze in de
@@ -60,12 +62,21 @@ export class PushService {
   }
 
   // Stuurt een melding naar alle actieve beheerders (al hun toestellen).
-  // Verlopen/ingetrokken abonnementen (404/410) worden meteen opgeruimd.
-  async naarBeheerders(payload: { titel: string; tekst: string; url: string; tag?: string }) {
-    await this.vapid();
-    const abos = await this.prisma.pushAbonnement.findMany({
+  async naarBeheerders(payload: Melding) {
+    return this.stuur(await this.prisma.pushAbonnement.findMany({
       where: { gebruiker: { actief: true, rol: { in: [GebruikerRol.BEHEER, GebruikerRol.BEHEERDER] } } },
-    });
+    }), payload);
+  }
+
+  // Stuurt een melding naar deze personen (al hun toestellen waarop meldingen aan staan).
+  async naarGebruikers(ids: string[], payload: Melding) {
+    return this.stuur(await this.prisma.pushAbonnement.findMany({ where: { gebruikerId: { in: ids }, gebruiker: { actief: true } } }), payload);
+  }
+
+  // Verlopen/ingetrokken abonnementen (404/410) worden meteen opgeruimd.
+  private async stuur(abos: PushAbonnement[], payload: Melding) {
+    if (!abos.length) return { verstuurd: 0, toestellen: 0 };
+    await this.vapid();
     let verstuurd = 0;
     for (const a of abos) {
       try {

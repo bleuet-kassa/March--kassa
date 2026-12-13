@@ -1,0 +1,13 @@
+/* Overleg: rechts naast de kassa op een pc, schermvullend op een smartphone. */
+.ov { display: flex; flex-direction: column; background: #fff; min-height: 0; }
+.ov-paneel { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); z-index: 55; border-left: 1px solid #cbd5e1; box-shadow: -8px 0 24px rgba(0, 0, 0, .14); }
+.ov-pagina { max-width: 820px; height: calc(100vh - 150px); height: calc(100dvh - 150px); min-height: 420px; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; }
+.ov-lijst { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px; background: #f8fafc; }
+.ov-link { border: none; background: none; padding: 4px 6px; color: #0d4589; font-size: 13px; font-family: inherit; cursor: pointer; border-radius: 6px; }
+.ov-link:hover { background: #e2e8f0; }
+.ov-link:disabled { color: #9ca3af; cursor: default; }
+
+@media (max-width: 640px) {
+  .ov-paneel, .ov-pagina { position: fixed; inset: 0; width: auto; max-width: none; height: 100vh; height: 100dvh; min-height: 0; border: none; border-radius: 0; z-index: 55; }
+  .ov-link { font-size: 14px !important; min-height: 36px; }
+}

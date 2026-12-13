@@ -28,6 +28,7 @@ import {
 } from '../api/client';
 import { getVerkoper } from '../auth';
 import { drukEtiketAf, parseWeegBarcode } from '../etiket';
+import { DiversenKnoppen } from './kassa/Diversen';
 import {
   getCachedProduct,
   getCachedProducten,
@@ -1045,14 +1046,15 @@ export function Kassa() {
         {geenTreffer && <p style={{ color: '#b45309', margin: '6px 0 0' }}>Geen artikel gevonden voor "{barcode.trim()}".</p>}
         {fout && <p style={{ color: 'crimson' }}>{fout}</p>}
 
-        {/* Volgorde: cadeaubon -> leeggoed -> nieuw artikel. De knoppen Diversen (per btw-voet)
-            en Prijs/kg zijn weg (klantvraag 2026-11-24): alles gaat via een eigen artikel. */}
+        {/* Volgorde: cadeaubon -> diversen -> leeggoed -> nieuw artikel. Diversen (per btw-voet) is er
+            enkel voor beheerders (2026-12-13); voor de anderen gaat alles via een eigen artikel. */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
           {speciaal.filter((sp) => sp.interneCode === 'CADEAU').map((sp) => (
             <button key={sp.id} onClick={() => voegVrijBedrag(sp)} style={diversenKnop}>
               {sp.naam}
             </button>
           ))}
+          <DiversenKnoppen kies={voegVrijBedrag} stijl={{ ...diversenKnop, background: '#fff7ed', borderColor: '#fed7aa', color: '#9a3412' }} />
           <button onClick={() => { setLeegTelling({}); setLeeggoedOpen(true); }} style={{ ...diversenKnop, background: '#f0f9ff', borderColor: '#bae6fd', color: '#075985' }}>
             ♻ Leeggoed terug
           </button>

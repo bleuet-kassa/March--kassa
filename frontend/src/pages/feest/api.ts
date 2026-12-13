@@ -1,4 +1,5 @@
 import type { Ticket as KassaTicketData } from '../../api/client';
+import { ApiFout, roep as roepServer } from '../../api/roep';
 
 // Koppeling met de server voor de feestbestellingen. Het token gaat automatisch mee (auth.ts).
 
@@ -39,22 +40,8 @@ export type BetalingInvoer = { bedrag: number | string; datum?: string; wijze?: 
 export type InnenInvoer = { bedrag?: number; saldo?: number; betalingId?: string; betalingen: { betaalwijze: string; bedrag: number }[]; sleutel: string; meegeven?: boolean; forceer?: boolean };
 export type MailInstelling = { werkt: boolean; bron: 'KASSA' | 'RENDER' | null; afzender: string | null; opnieuw: boolean; host: string; port: number; mailbox: string; naam: string; op: string | null; door: string | null; combell: { host: string; port: number } };
 
-// Fout van de server; kanForceren = het scherm mag "toch doen" voorstellen.
-export class FeestFout extends Error {
-  constructor(message: string, readonly status: number, readonly code: string | null, readonly kanForceren: boolean) { super(message); }
-}
-
-async function roep<T>(methode: string, pad: string, body?: unknown, basis = '/api/feest'): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`${basis}${pad}`, { method: methode, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-  } catch {
-    throw new FeestFout('Geen verbinding met de server. Kijk je internet na en probeer opnieuw.', 0, null, false);
-  }
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new FeestFout(Array.isArray(data?.message) ? data.message.join(', ') : data?.message ?? `Er ging iets mis (fout ${res.status}).`, res.status, data?.code ?? null, data?.kanForceren === true);
-  return data as T;
-}
+export { ApiFout as FeestFout };
+const roep = <T>(methode: string, pad: string, body?: unknown, basis = '/feest') => roepServer<T>(methode, `${basis}${pad}`, body);
 
 const q = encodeURIComponent;
 export const feest = {
@@ -88,9 +75,9 @@ export const feest = {
 
 // De mailbox van de kassa (enkel beheerder).
 export const mailbox = {
-  lees: () => roep<MailInstelling>('GET', '/instelling', undefined, '/api/mail'),
-  bewaar: (i: { mailbox: string; wachtwoord: string; naam: string; host: string; port: number; testNaar: string }) => roep<MailInstelling>('PUT', '/instelling', i, '/api/mail'),
-  wis: () => roep<MailInstelling>('DELETE', '/instelling', undefined, '/api/mail'),
+  lees: () => roep<MailInstelling>('GET', '/instelling', undefined, '/mail'),
+  bewaar: (i: { mailbox: string; wachtwoord: string; naam: string; host: string; port: number; testNaar: string }) => roep<MailInstelling>('PUT', '/instelling', i, '/mail'),
+  wis: () => roep<MailInstelling>('DELETE', '/instelling', undefined, '/mail'),
 };
 
 export async function downloadExcel(): Promise<void> {

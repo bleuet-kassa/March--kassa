@@ -26,6 +26,7 @@ import { PersoneelModule } from './personeel/personeel.module';
 import { PlanningModule } from './planning/planning.module';
 import { VoorraadModule } from './voorraad/voorraad.module';
 import { FeestModule } from './feest/feest.module';
+import { OverlegModule } from './overleg/overleg.module';
 
 // In productie serveert de backend de gebouwde website (Vite build in /public),
 // met een SPA-fallback naar index.html. De API-routes (/api/...) worden
@@ -69,6 +70,7 @@ const staticImports =
     PlanningModule,
     VoorraadModule,
     FeestModule,
+    OverlegModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }],
 })

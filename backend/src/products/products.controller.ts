@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Patch, Query } from '@nestjs/common';
 import { ProductsService, ProductInput } from './products.service';
+import { Rollen } from '../auth/auth.guard';
 
 @Controller('producten')
 export class ProductsController {
@@ -21,6 +22,13 @@ export class ProductsController {
   @Get('speciaal')
   speciaal() {
     return this.products.speciaal();
+  }
+
+  // GET /producten/diversen -> knoppen Diversen per btw-voet aan de kassa (enkel beheerders)
+  @Rollen('BEHEER', 'BEHEERDER')
+  @Get('diversen')
+  diversen() {
+    return this.products.diversen();
   }
 
   // GET /producten/statiegeld -> statiegeldsoorten (vaste bedragen) voor kassa en beheer

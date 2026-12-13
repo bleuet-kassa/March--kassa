@@ -22,6 +22,7 @@ export const RECHTEN = [
   'personeel',       // Personeel: accounts (rol en toegangen wijzigen blijft beheerder)
   'planning',        // Planning: uurroosters maken voor alle medewerkers (eigen rooster zien kan iedereen)
   'instellingen',    // Instellingen: onderneming, meldingen
+  'overleg',         // Overleg: het interne berichtenvenster van de beheerders (vragen en aanpassingen opvolgen)
 ] as const;
 export type Recht = (typeof RECHTEN)[number];
 

@@ -8,6 +8,7 @@ if (typeof window !== 'undefined' && !(window as any).__marcheTouchScroll) {
   let actief = false;
   let startY = 0;
   let startScroll = 0;
+  let lijst: Element | null = null; // lijst met een eigen schuifbalk (data-sleepscroll), anders de pagina
   let bewogen = false;
   let onderdrukKlik = false;
 
@@ -21,7 +22,8 @@ if (typeof window !== 'undefined' && !(window as any).__marcheTouchScroll) {
     actief = true;
     bewogen = false;
     startY = e.clientY;
-    startScroll = window.scrollY;
+    lijst = e.target instanceof Element ? e.target.closest('[data-sleepscroll]') : null;
+    startScroll = lijst ? lijst.scrollTop : window.scrollY;
   }
 
   function move(e: PointerEvent) {
@@ -30,7 +32,7 @@ if (typeof window !== 'undefined' && !(window as any).__marcheTouchScroll) {
     if (!bewogen && Math.abs(dy) < 8) return; // kleine beweging = klik, niet scrollen
     bewogen = true;
     onderdrukKlik = true;
-    window.scrollTo(0, startScroll - dy);
+    if (lijst) lijst.scrollTop = startScroll - dy; else window.scrollTo(0, startScroll - dy);
     e.preventDefault();
   }
 

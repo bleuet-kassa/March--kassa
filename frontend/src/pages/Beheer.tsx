@@ -7,6 +7,10 @@ import {
   type Meta, type ProductVol, type ProductInput, type StatiegeldSoort,
 } from '../api/client';
 import { VoorraadDetail } from './VoorraadDetail';
+import { ArtikelFilters, filterArtikels, GEEN_FILTER, type Filter } from './beheer/Filters';
+import { Indeling } from './beheer/Indeling';
+import { getVerkoper } from '../auth';
+import { isAdminRol } from '../rechten';
 import { thtStandaard } from '../tht';
 
 // Beheerscherm (Fase 1): producten manueel of via barcode toevoegen/bewerken en
@@ -15,6 +19,8 @@ export function Beheer() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [lijst, setLijst] = useState<ProductVol[]>([]);
   const [zoek, setZoek] = useState('');
+  const [filter, setFilter] = useState<Filter>(GEEN_FILTER);
+  const [indeling, setIndeling] = useState(false); // scherm Afdelingen en categorieën (enkel beheerders)
   const [barcode, setBarcode] = useState('');
   const [fout, setFout] = useState('');
   const [bewerken, setBewerken] = useState<{ mode: 'nieuw' | 'edit'; product: ProductVol | null; prefillBarcode?: string } | null>(null);
@@ -67,6 +73,10 @@ export function Beheer() {
     );
   }
 
+  // Terug uit de indeling: een verwijderde afdeling of categorie mag niet als filter blijven staan.
+  if (indeling) return <Indeling terug={() => { setIndeling(false); setFilter(GEEN_FILTER); laadMeta(); laadLijst(); }} />;
+
+  const getoond = filterArtikels(lijst, filter);
   return (
     <div style={{ maxWidth: 900 }}>
       <h2>Beheer — producten</h2>
@@ -86,7 +96,10 @@ export function Beheer() {
           />
         </div>
         <button onClick={() => setBewerken({ mode: 'nieuw', product: null })} style={btnBlauw}>+ Nieuw product</button>
+        {isAdminRol(getVerkoper()?.rol) && <button onClick={() => setIndeling(true)} style={btnGrijs}>Afdelingen en categorieën</button>}
       </div>
+      {meta && <ArtikelFilters meta={meta} lijst={lijst} filter={filter} zet={setFilter} />}
+      <p style={{ ...muted, fontSize: 13, margin: '0 0 8px' }}>{getoond.length === lijst.length ? `${lijst.length} artikels` : `${getoond.length} van ${lijst.length} artikels`}</p>
       {fout && <p style={{ color: 'crimson' }}>{fout}</p>}
       {melding && <p style={{ color: '#166534', background: '#f0fdf4', border: '1px solid #86efac', padding: '8px 12px', borderRadius: 8 }}>{melding}</p>}
 
@@ -104,7 +117,7 @@ export function Beheer() {
           </tr>
         </thead>
         <tbody>
-          {lijst.map((p) => {
+          {getoond.map((p) => {
             const totaalStock = p.voorraad.reduce((s, v) => s + Number(v.aantal), 0);
             return (
               <tr key={p.id} onClick={() => setBewerken({ mode: 'edit', product: p })}
@@ -135,7 +148,7 @@ export function Beheer() {
               </tr>
             );
           })}
-          {lijst.length === 0 && <tr><td colSpan={7} style={{ padding: 16, color: '#999' }}>Geen producten gevonden.</td></tr>}
+          {getoond.length === 0 && <tr><td colSpan={7} style={{ padding: 16, color: '#999' }}>Geen producten gevonden.</td></tr>}
         </tbody>
       </table>
       </div>

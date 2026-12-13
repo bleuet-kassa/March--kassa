@@ -63,13 +63,33 @@ export class ProductsService {
     });
   }
 
-  // "Diversen"/vrij-bedrag-knoppen voor de kassa (bv. Diversen 6%, 12%, Cadeaubon).
+  // Vrij-bedrag-knoppen voor de kassa die voor iedereen zijn (Cadeaubon).
   speciaal() {
     return this.prisma.product.findMany({
       where: { actief: true, vrijePrijs: true },
       include: { btwTarief: true },
       orderBy: { naam: 'asc' },
     });
+  }
+
+  // Diversen per btw-voet: één vrij-bedrag-artikel per actief tarief boven 0%, enkel voor beheerders
+  // (klantvraag 2026-12-13; op 2026-11-24 gingen deze knoppen voor iedereen weg). De artikels blijven
+  // op niet-actief staan, zodat ze nergens anders opduiken: niet bij Beheer, niet in het zoekvak van
+  // de kassa en niet in de webshop. Ontbreekt er een voor een tarief, dan wordt het aangemaakt.
+  async diversen() {
+    const tarieven = await this.prisma.btwTarief.findMany({ where: { actief: true, percentage: { gt: 0 } }, orderBy: { percentage: 'asc' } });
+    const uit: Prisma.ProductGetPayload<{ include: { btwTarief: true } }>[] = [];
+    for (const t of tarieven) {
+      const pct = Number(t.percentage);
+      const interneCode = `DIV${pct}`;
+      if (uit.some((p) => p.interneCode === interneCode)) continue; // twee tarieven met hetzelfde percentage
+      // skipDuplicates: twee beheerders die de kassa tegelijk openen, maken samen één artikel.
+      await this.prisma.product.createMany({ skipDuplicates: true, data: [{ naam: `Diversen ${String(pct).replace('.', ',')}%`, interneCode, verkoopprijs: 0, vrijePrijs: true, actief: false, webshopZichtbaar: false, thtNodig: false, btwTariefId: t.id }] });
+      const p = await this.prisma.product.findUniqueOrThrow({ where: { interneCode }, include: { btwTarief: true } });
+      // Nooit een knop tonen die aan een ander percentage zou aanrekenen dan erop staat.
+      if (p.vrijePrijs && Number(p.btwTarief.percentage) === pct) uit.push(p);
+    }
+    return uit;
   }
 
   async findOne(id: string) {

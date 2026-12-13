@@ -1102,3 +1102,40 @@ model FeestTicketGewoon {
   door      String?
   createdAt DateTime @default(now())
 }
+
+// ---------------------------------------------------------------------------
+//  Overleg: intern berichtenvenster voor wie de toegang "overleg" heeft (beheerders altijd).
+//  Vragen en aanpassingen krijgen een status, zodat ze opgevolgd worden. Niets wordt gewist:
+//  intrekken verbergt enkel de tekst.
+// ---------------------------------------------------------------------------
+model OverlegBericht {
+  id            String    @id @default(cuid())
+  nr            Int       @unique @default(autoincrement()) // volgorde in het gesprek en leeswijzer
+  sleutel       String?   @unique // van het scherm: een dubbele klik stuurt geen tweede bericht
+  soort         String    @default("BERICHT") // BERICHT | VRAAG | AANPASSING | STATUS (automatisch, bij een statuswijziging)
+  tekst         String
+  onderwerp     OverlegBericht?  @relation("Reacties", fields: [onderwerpId], references: [id], onDelete: Cascade)
+  onderwerpId   String?   // reactie op dit bericht (altijd het bovenste bericht van de draad)
+  reacties      OverlegBericht[] @relation("Reacties")
+  status        String?   // enkel VRAAG en AANPASSING: OPEN | BEZIG | KLAAR
+  statusDoor    String?
+  statusOp      DateTime?
+  voorId        String?   // wie het moet opvolgen (Gebruiker.id); null = iedereen
+  doorId        String    // schrijver (Gebruiker.id)
+  door          String    // naam van de schrijver op dat moment
+  bewerktOp     DateTime?
+  ingetrokkenOp DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  @@index([onderwerpId])
+  @@index([status])
+  @@index([updatedAt])
+}
+
+// Tot welk bericht iemand gelezen heeft (voor de teller in het menu).
+model OverlegGelezen {
+  gebruikerId String   @id
+  totNr       Int      @default(0)
+  updatedAt   DateTime @default(now()) @updatedAt
+}

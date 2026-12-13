@@ -22,16 +22,16 @@ export class PushController {
     };
   }
 
-  // POST /push/abonneer -> dit toestel abonneren (enkel beheerders)
+  // POST /push/abonneer -> dit toestel abonneren (beheerders, en wie meeleest in het overleg)
   @Post('abonneer')
-  @Recht('instellingen')
+  @Recht('instellingen', 'overleg')
   abonneer(@Req() req: any, @Body() body: { abonnement: { endpoint: string; keys: { p256dh: string; auth: string } }; toestel?: string }) {
     return this.push.abonneer(req.user.sub, body?.abonnement, body?.toestel);
   }
 
   // DELETE /push/abonneer -> dit toestel afmelden
   @Delete('abonneer')
-  @Recht('instellingen')
+  @Recht('instellingen', 'overleg')
   verwijder(@Body() body: { endpoint: string }) {
     return this.push.verwijderAbonnement(body?.endpoint);
   }
