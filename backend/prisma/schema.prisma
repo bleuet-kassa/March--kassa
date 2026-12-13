@@ -995,3 +995,110 @@ model Dienst {
   @@index([dag])
   @@index([gebruikerId, dag])
 }
+
+// ---------------------------------------------------------------------------
+//  Feestbestellingen (feestmenu's): met de hand ingegeven bestellingen met ordernummer,
+//  tijdslot, voorschot/saldo en bevestiging. Dit onderdeel boekt NOOIT zelf een verkoop:
+//  betalingen gebeuren aan de kassa en worden hier enkel bijgehouden (met verwijzing naar het
+//  ticket). Zo kan niets dubbel tellen in de dagontvangsten of de voorraad.
+// ---------------------------------------------------------------------------
+model Feestbestelling {
+  id          String   @id @default(cuid())
+  volgnummer  Int      @unique
+  nummer      String   @unique // F-001, F-002, ... nooit hergebruikt (annuleren wist niets)
+  sleutel     String?  @unique // van het invoerscherm: een dubbele klik maakt geen tweede bestelling
+  naam        String
+  telefoon    String?
+  email       String?
+  personen    Int?
+  allergieen  String?
+  opmerking   String?
+  origineel   String?  // het bericht van de klant (mail, sms, WhatsApp), zoals ingeplakt
+  herkomst    String   @default("PAPIER") // WINKEL | PAPIER | TELEFOON | MAIL | SMS | WHATSAPP
+  afhaalDag   String?  // YYYY-MM-DD
+  afhaalTijd  String?  // HH:MM = begin van het tijdslot
+  status      String   @default("NIEUW") // NIEUW | BEVESTIGD | KLAAR | AFGEHAALD | GEANNULEERD
+  // Bevestiging naar de klant. inhoud = vingerafdruk van wat toen bevestigd werd: wijzigt de
+  // bestelling daarna, dan is de bevestiging verouderd.
+  bevestigdOp     DateTime?
+  bevestigdVia    String?   // MAIL | MAILPROGRAMMA | WHATSAPP | SMS | PAPIER | TELEFOON
+  bevestigdInhoud String?
+  mailFout        String?
+  afgehaaldOp     DateTime?
+  versie      Int      @default(0) // twee mensen tegelijk aan dezelfde bestelling: de tweede krijgt een melding
+  aangemaaktDoor String?
+  gewijzigdDoor  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  lijnen      Feestlijn[]
+  betalingen  Feestbetaling[]
+  logboek     Feestlog[]
+
+  @@index([afhaalDag, afhaalTijd])
+}
+
+// Naam, prijs en eenheid zijn een momentopname: een latere prijswijziging raakt de bestelling niet.
+model Feestlijn {
+  id           String          @id @default(cuid())
+  bestelling   Feestbestelling @relation(fields: [bestellingId], references: [id], onDelete: Cascade)
+  bestellingId String
+  productId    String?
+  naam         String
+  aantal       Decimal         @db.Decimal(12, 3)
+  eenheid      String          @default("STUK") // STUK | KG
+  prijs        Decimal         @db.Decimal(10, 2) // afgesproken prijs per stuk of per kg, incl. btw
+  isExtra      Boolean         @default(false)
+  geschat      Boolean         @default(false) // per kg: nog niet gewogen, het bedrag is bij benadering
+  volgorde     Int             @default(0)
+
+  @@index([bestellingId])
+}
+
+// Wat de klant al betaalde (voorschot of saldo). bedrag negatief = terugbetaald.
+model Feestbetaling {
+  id           String          @id @default(cuid())
+  bestelling   Feestbestelling @relation(fields: [bestellingId], references: [id], onDelete: Cascade)
+  bestellingId String
+  sleutel      String?         @unique // een dubbele klik boekt geen tweede betaling
+  bedrag       Decimal         @db.Decimal(10, 2)
+  datum        String          // YYYY-MM-DD
+  wijze        String?         // CASH | BANCONTACT | OVERSCHRIJVING | ANDERE
+  inKassa      Boolean         @default(true) // staat dit al als verkoop in de kassa?
+  verkoopId    String?         // het kassaticket, als het gekend is
+  notitie      String?
+  door         String?
+  createdAt    DateTime        @default(now())
+
+  @@index([bestellingId])
+  @@index([verkoopId])
+}
+
+model Feestlog {
+  id           String          @id @default(cuid())
+  bestelling   Feestbestelling @relation(fields: [bestellingId], references: [id], onDelete: Cascade)
+  bestellingId String
+  moment       DateTime        @default(now())
+  door         String?
+  tekst        String
+
+  @@index([bestellingId])
+}
+
+// Afwijking van de gewone afhaaluren op één dag. Null = de standaard (openingsuren, webshopkalender).
+model Feestdag {
+  datum       String   @id // YYYY-MM-DD
+  open        Boolean?
+  van         String?
+  tot         String?
+  slotMinuten Int?
+  maxPerSlot  Int?
+  updatedAt   DateTime @default(now()) @updatedAt
+}
+
+// Kassatickets met feestartikels die gewone verkopen zijn (geen bestelling): uit de controlelijst.
+model FeestTicketGewoon {
+  verkoopId String   @id
+  door      String?
+  createdAt DateTime @default(now())
+}

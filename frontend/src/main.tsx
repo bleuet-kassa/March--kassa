@@ -25,6 +25,7 @@ import { Planning } from './pages/Planning';
 import { MijnRooster } from './pages/MijnRooster';
 import { Klantrekeningen } from './pages/Klantrekeningen';
 import { Voorraad } from './pages/Voorraad';
+import { Feestbestellingen } from './pages/feest/Feestbestellingen';
 import { PublicSite } from './site/PublicSite';
 import { WebshopPubliek } from './site/WebshopPubliek';
 import { Juridisch } from './site/Juridisch';
@@ -187,6 +188,7 @@ function StaffApp() {
         {mag('planning') && <Link to="/kassa/planning">Planning</Link>}
         {mag('webshop') && <Link to="/kassa/webshop-assortiment">Webshop</Link>}
         {(mag('bestellingen') || mag('webshop')) && <Link to="/kassa/bestellingen">Bestellingen</Link>}
+        {mag('bestellingen') && <Link to="/kassa/feestbestellingen">Feestbestellingen</Link>}
         {mag('kortingen') && <Link to="/kassa/kortingen">Kortingen</Link>}
         {mag('website') && <Link to="/kassa/website">Website</Link>}
         {menuItems.length > 0 && (
@@ -236,6 +238,7 @@ function StaffApp() {
           <Route path="kortingen" element={mag('kortingen') ? <Kortingen /> : geenToegang} />
           <Route path="webshop-assortiment" element={mag('webshop') ? <WebshopAssortiment /> : geenToegang} />
           <Route path="bestellingen" element={mag('bestellingen') || mag('webshop') ? <Bestellingen /> : geenToegang} />
+          <Route path="feestbestellingen" element={mag('bestellingen') ? <Feestbestellingen /> : geenToegang} />
           <Route path="rekeningen" element={mag('rekeningen') ? <Rekeningen /> : geenToegang} />
           <Route path="personeel" element={mag('personeel') ? <Personeel /> : geenToegang} />
           {/* Individuele personeelspagina: voorlopig enkel voor beheerders. */}
