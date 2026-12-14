@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { roep } from '../../api/roep';
 import { ActieMelding, btnBlauw, btnGrijs, btnRood, inp, kaart, rij, stil, useActie } from '../feest/basis';
 
-type Groep = { id: string; naam: string; vast: string | null; artikels: number; oud: number };
+type Groep = { id: string; naam: string; vast: string | null; artikels: number; oud: number; maaltijdcheque?: boolean }; // maaltijdcheque: enkel bij een afdeling
 type Categorie = Groep & { afdelingId: string | null };
 type Lijst = { afdelingen: Groep[]; categorieen: Categorie[]; melding?: string };
 type Wat = 'afdeling' | 'categorie';
@@ -15,6 +15,7 @@ const aantal = (n: number) => `${n} ${n === 1 ? 'artikel' : 'artikels'}`;
 export function Indeling({ terug }: { terug: () => void }) {
   const [lijst, setLijst] = useState<Lijst | null>(null);
   const [open, setOpen] = useState<Open>(null);
+  const [bij, setBij] = useState(''); // afdeling waar de melding over de maaltijdcheques bij hoort
   const actie = useActie();
   const { doe } = actie;
   useEffect(() => { void doe(async () => { setLijst(await roep<Lijst>('GET', '/meta/indeling')); }); }, [doe]);
@@ -27,7 +28,7 @@ export function Indeling({ terug }: { terug: () => void }) {
     return r.melding ?? klaar;
   });
   const is = (wat: Wat, id: string, d: 'wijzig' | 'verwijder' | 'nieuw') => open?.wat === wat && open.id === id && open.doe === d;
-  const kies = (o: Open) => { actie.wis(); setOpen(o); };
+  const kies = (o: Open) => { actie.wis(); setBij(''); setOpen(o); };
 
   if (!lijst) return <div style={{ maxWidth: 760 }}><Kop terug={terug} /><ActieMelding actie={actie} />{!actie.fout && <p style={stil}>Laden…</p>}</div>;
   const { afdelingen, categorieen } = lijst;
@@ -49,6 +50,14 @@ export function Indeling({ terug }: { terug: () => void }) {
             </span>
           )}
       </div>
+      {wat === 'afdeling' && (
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 36, fontSize: 15 }}>
+          <input type="checkbox" checked={!!g.maaltijdcheque} disabled={actie.bezig}
+            onChange={(e) => { const aan = e.target.checked; kies(null); setBij(g.id); void bewaar('PATCH', `afdeling/${g.id}`, { maaltijdcheque: aan }, aan ? 'Voeding uit deze afdeling mag nu met maaltijdcheques betaald worden.' : 'Deze afdeling telt niet meer mee voor maaltijdcheques. Een artikel dat op "Altijd" staat, blijft wel meetellen.'); }} />
+          Voeding mag met maaltijdcheques betaald worden
+        </label>
+      )}
+      {bij === g.id && <ActieMelding actie={actie} />}
       {is(wat, g.id, 'wijzig') && <Wijzig wat={wat} groep={g} {...gedeeld} bewaar={(body) => bewaar('PATCH', `${wat}/${g.id}`, body, 'Bewaard.')} />}
       {is(wat, g.id, 'verwijder') && <Verwijder wat={wat} groep={g} {...gedeeld} bewaar={(body) => bewaar('POST', `${wat}/${g.id}/verwijder`, body, 'Verwijderd.')} />}
       {(is(wat, g.id, 'wijzig') || is(wat, g.id, 'verwijder')) && <ActieMelding actie={actie} />}
@@ -59,7 +68,7 @@ export function Indeling({ terug }: { terug: () => void }) {
     <div style={{ maxWidth: 760 }}>
       <Kop terug={terug} />
       <p style={stil}>Een afdeling is een tegel in de kassa; een categorie zit in één afdeling. Verwijder je er een, dan verhuizen de artikels mee naar waar jij kiest. Verkopen en bedragen blijven zoals ze zijn. Rapporten per categorie tonen voortaan de nieuwe naam, ook voor vroeger.</p>
-      {(!open || open.doe === 'nieuw') && <ActieMelding actie={actie} />}
+      {(!open || open.doe === 'nieuw') && !bij && <ActieMelding actie={actie} />}
       {afdelingen.map((a) => (
         <section key={a.id} style={kaart}>
           {regel('afdeling', a)}

@@ -5,31 +5,13 @@ import {
   type Dagrapport, type AfsluitingKort, type AfsluitingMaand,
 } from '../api/client';
 import { getVerkoper } from '../auth';
+import { betaalNaam } from '../betaalNaam';
 
 const euro = (n: number | string) => '€ ' + Number(n).toFixed(2);
 // "2026-09-26" -> "26/09/2026"
 const datumNl = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('nl-BE');
 // "2026-09" -> "september 2026"
 const maandNaam = (m: string) => new Date(m + '-15T12:00:00').toLocaleDateString('nl-BE', { month: 'long', year: 'numeric' });
-
-// Nette naam van een betaalwijze op het dagafsluiting-ticket.
-function betaalNaam(b?: string | null): string {
-  switch (b) {
-    case 'CASH': return 'Cash';
-    case 'BANCONTACT': return 'Bancontact';
-    case 'KAART': return 'Kaart';
-    case 'OVERSCHRIJVING': return 'Overschrijving';
-    case 'QR': return 'QR-code';
-    case 'CADEAUBON': return 'Cadeaubon';
-    case 'EIGEN_REKENING': return 'Eigen rekening';
-    case 'OP_REKENING': return 'Op rekening';
-    // Oudere afsluitingen bewaarden 'op rekening'-verkopen onder de sleutel ONBEKEND;
-    // dit is enkel een labelweergave — de geregistreerde bedragen blijven ongewijzigd.
-    case 'ONBEKEND': return 'Op rekening';
-    case 'ONLINE': return 'Online';
-    default: return b ?? '—';
-  }
-}
 
 // Dagontvangsten (Fase 2/wettelijk): toont de dagontvangsten van de winkel,
 // gesplitst per BTW-tarief en betaalwijze, met de B2B-facturen apart. Sluit de

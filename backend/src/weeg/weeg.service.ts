@@ -19,7 +19,8 @@ export class WeegService {
 
     const eenheidsprijs = Number(product.verkoopprijs); // €/kg (consumentenprijs incl. BTW)
     const gram = Math.round(gewicht * 1000);
-    const prijs = Math.round(eenheidsprijs * gewicht * 100) / 100;
+    // Zoals aan de kassa: naar boven op 5 cent. Anders staat er minder op het etiket dan de klant betaalt.
+    const prijs = (Math.ceil(Math.round(Math.round(eenheidsprijs * 100) * (gram / 1000)) / 5) * 5) / 100;
     const barcode = encodeWeegBarcode(weegNummer, gram);
 
     return {

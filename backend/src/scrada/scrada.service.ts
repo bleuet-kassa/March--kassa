@@ -87,6 +87,7 @@ const BETAALWIJZE: Record<string, { naam: string; type: number }> = {
   ONLINE: { naam: 'Online', type: 6 },
   QR: { naam: 'QR-code', type: 1 },
   CADEAUBON: { naam: 'Cadeaubon', type: 7 },
+  MAALTIJDCHEQUE: { naam: 'Maaltijdcheques', type: 1 },
   EIGEN_REKENING: { naam: 'Eigen rekening', type: 1 },
 };
 

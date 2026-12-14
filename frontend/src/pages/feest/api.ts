@@ -16,6 +16,7 @@ export type Bestelling = {
   aangemaaktDoor: string | null; gewijzigdDoor: string | null; createdAt: string; updatedAt: string;
   lijnen: Lijn[]; betalingen: Betaling[]; totaal: number; betaald: number; saldo: number; betaalstatus: 'OPEN' | 'VOORSCHOT' | 'BETAALD' | 'TE_VEEL' | 'TERUG';
   geschat: boolean; ticketZoeken: boolean; nietInKassa: boolean;
+  mcRuimte: number; // euro die er nog met maaltijdcheques betaald kan worden (enkel voeding)
   logboek?: { moment: string; door: string | null; tekst: string }[];
 };
 export type Artikel = { id: string; naam: string; prijs: number; eenheid: string; foto: string | null; feest: boolean; categorie: string };

@@ -4,13 +4,14 @@
 // gesynchroniseerd wordt zodra de verbinding terug is. Elke verkoop draagt een
 // idempotencyKey, zodat de server ze nooit dubbel boekt.
 
-import { afrekenen, getProductenBeheer, type ProductVol, type Betaalwijze } from './api/client';
+import { afrekenen, getProductenBeheer, type ApiFout, type ProductVol, type Betaalwijze } from './api/client';
 
 const PROD_KEY = 'kassa.producten.cache';
 const QUEUE_KEY = 'kassa.offline.queue';
 
 export type WachtPayload = {
-  lijnen: { productId: string; aantal: number; kortingPct?: number; bedrag?: number }[];
+  lijnen: { productId: string; aantal: number; kortingPct?: number; bedrag?: number; prijs?: number }[];
+  offline?: boolean; // de klant betaalde al: de prijzen hierboven blijven gelden, ook als ze intussen wijzigden
   betaalwijze?: Betaalwijze; // weglaten bij "op rekening" of gesplitste betaling
   betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[]; // gesplitste betaling (max. 2)
   factuur?: { bedrijfId?: string; klantId?: string; klant?: { naam: string; btwNummer?: string; email?: string; adres?: string; telefoon?: string } }; // factuur/rekening op naam
@@ -27,6 +28,10 @@ export type WachtVerkoop = {
   idempotencyKey: string;
   payload: WachtPayload;
   tijd: number;
+  // Om de verkoop te herkennen als de server ze weigert.
+  totaal?: number;
+  artikels?: string;
+  fout?: string; // waarom de server ze weigerde: ze wacht dan tot iemand ze nakijkt
 };
 
 // --- Productcache (voor offline scannen én de tegel-kassa) ---
@@ -70,8 +75,19 @@ function setQueue(q: WachtVerkoop[]) {
 export function enqueue(v: WachtVerkoop) {
   setQueue([...getQueue(), v]);
 }
+// Wat nog vanzelf verstuurd wordt, en wat de server weigerde (dat lost iemand met de hand op).
 export function queueCount(): number {
-  return getQueue().length;
+  return getQueue().filter((v) => !v.fout).length;
+}
+export function geweigerdeVerkopen(): WachtVerkoop[] {
+  return getQueue().filter((v) => v.fout);
+}
+export async function probeerOpnieuw(sleutel: string): Promise<void> {
+  setQueue(getQueue().map((v) => (v.idempotencyKey === sleutel ? { ...v, fout: undefined } : v)));
+  await syncQueue();
+}
+export function wisGeweigerd(sleutel: string) {
+  setQueue(getQueue().filter((v) => v.idempotencyKey !== sleutel));
 }
 
 // Een netwerkfout (server onbereikbaar) is in de browser een TypeError bij
@@ -79,23 +95,31 @@ export function queueCount(): number {
 function isNetwerkfout(e: unknown): boolean {
   return !navigator.onLine || e instanceof TypeError;
 }
+// De kassa kan de server nu niet gebruiken: geen netwerk, of de server herstart (502, 503, 504).
+export function isOnbereikbaar(e: unknown): boolean {
+  return isNetwerkfout(e) || [502, 503, 504].includes((e as ApiFout)?.status ?? 0);
+}
 
 let bezig = false;
-// Probeert de wachtrij te versturen. Netwerkfout -> stoppen en later opnieuw.
-// Serverfout op één verkoop -> die verkoop uit de rij halen (anders blijft ze
-// de rij blokkeren) en verder met de rest.
+// Probeert de wachtrij te versturen. Server onbereikbaar -> stoppen en later opnieuw. Weigert de
+// server één verkoop, dan houdt ze de rest niet op maar blijft ze bewaard, met de reden erbij: de
+// klant heeft betaald, dus ze mag nooit stil verdwijnen. Bij een tijdelijke fout (bv. opnieuw
+// aanmelden) blijft ze gewoon in de rij.
+const TIJDELIJK = [401, 403, 408, 429];
 export async function syncQueue(): Promise<number> {
   if (bezig) return queueCount();
   bezig = true;
   try {
-    for (const item of getQueue()) {
+    for (const item of getQueue().filter((v) => !v.fout)) {
       try {
         await afrekenen(item.payload); // idempotent op de server
         setQueue(getQueue().filter((x) => x.idempotencyKey !== item.idempotencyKey));
       } catch (e) {
-        if (isNetwerkfout(e)) break; // nog offline → later opnieuw
-        // serverfout: verwijder de vastzittende verkoop uit de rij
-        setQueue(getQueue().filter((x) => x.idempotencyKey !== item.idempotencyKey));
+        if (isOnbereikbaar(e)) break;
+        const { status, message } = e as ApiFout;
+        if (status && status >= 400 && status < 500 && !TIJDELIJK.includes(status)) {
+          setQueue(getQueue().map((x) => (x.idempotencyKey === item.idempotencyKey ? { ...x, fout: message || 'De server weigerde deze verkoop.' } : x)));
+        }
       }
     }
   } finally {
@@ -104,4 +128,3 @@ export async function syncQueue(): Promise<number> {
   return queueCount();
 }
 
-export { isNetwerkfout };

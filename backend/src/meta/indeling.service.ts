@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { mcReden, type McAfdeling } from '../common/maaltijdcheque';
 
 type Db = Prisma.TransactionClient;
 
@@ -27,7 +28,7 @@ export class IndelingService {
 
   async lijst() {
     const [afdelingen, categorieen, perAfd, perCat] = await Promise.all([
-      this.prisma.afdeling.findMany({ orderBy: [{ volgorde: 'asc' }, { naam: 'asc' }], select: { id: true, naam: true } }),
+      this.prisma.afdeling.findMany({ orderBy: [{ volgorde: 'asc' }, { naam: 'asc' }], select: { id: true, naam: true, maaltijdcheque: true } }),
       this.prisma.categorie.findMany({ orderBy: { naam: 'asc' }, select: { id: true, naam: true, afdelingId: true } }),
       this.prisma.product.groupBy({ by: ['afdelingId', 'actief'], _count: { _all: true } }),
       this.prisma.product.groupBy({ by: ['categorieId', 'actief'], _count: { _all: true } }),
@@ -56,9 +57,12 @@ export class IndelingService {
     return this.lijst();
   }
 
-  async wijzigAfdeling(id: string, body: { naam?: unknown; forceer?: unknown }) {
+  // Maaltijdcheques aan of uit kan bij elke afdeling, ook bij een die haar naam moet houden.
+  async wijzigAfdeling(id: string, body: { naam?: unknown; maaltijdcheque?: unknown; forceer?: unknown }) {
     const a = await this.haalAfdeling(this.prisma, id);
-    const naam = this.leesNaam(body?.naam);
+    if (typeof body?.maaltijdcheque === 'boolean' && body.maaltijdcheque !== a.maaltijdcheque) await this.schrijf(() => this.prisma.afdeling.update({ where: { id }, data: { maaltijdcheque: body.maaltijdcheque as boolean } }));
+    if (body?.naam === undefined) return this.lijst();
+    const naam = this.leesNaam(body.naam);
     if (naam === a.naam) return this.lijst();
     const vast = vastAfdeling(a.naam);
     if (vast) throw new BadRequestException(`"${a.naam}" kan je niet hernoemen: ${vast}.`);
@@ -66,6 +70,7 @@ export class IndelingService {
     const gevolgen: string[] = [];
     if (zonderAllergenen(a.naam) !== zonderAllergenen(naam)) gevolgen.push(zonderAllergenen(naam) ? 'de webshop toont bij deze artikels geen allergenen meer' : 'de webshop toont bij deze artikels voortaan ook allergenen');
     if (zonderTht(a.naam) !== zonderTht(naam) || isWijn(a.naam) !== isWijn(naam)) gevolgen.push(zonderTht(naam) ? 'nieuwe artikels krijgen standaard geen houdbaarheidsdatum meer' : 'nieuwe artikels vragen standaard een houdbaarheidsdatum bij ontvangst');
+    gevolgen.push(...await this.mcGevolgen(this.prisma, this.uitAfdeling(id), { naam, maaltijdcheque: a.maaltijdcheque }));
     this.bevestig(gevolgen, body?.forceer, `Als "${a.naam}" voortaan "${naam}" heet`);
     await this.schrijf(() => this.prisma.afdeling.update({ where: { id }, data: { naam } }));
     return this.lijst();
@@ -79,7 +84,7 @@ export class IndelingService {
     const vast = vastCategorie(c.naam);
     if (vast) throw new BadRequestException(`"${c.naam}" kan je niet wijzigen: ${vast}.`);
     if (naam !== c.naam) await this.uniek('categorie', naam, id);
-    if (doel) this.bevestig(this.verhuisGevolgen([c.afdeling?.naam], doel.naam), body?.forceer, `Als "${c.naam}" naar "${doel.naam}" verhuist`);
+    if (doel) this.bevestig([...this.verhuisGevolgen([c.afdeling?.naam], doel.naam), ...await this.mcGevolgen(this.prisma, { categorieId: id }, doel)], body?.forceer, `Als "${c.naam}" naar "${doel.naam}" verhuist`);
     await this.schrijf(() => this.prisma.$transaction(async (tx) => {
       await tx.categorie.update({ where: { id }, data: { naam, ...(doel ? { afdelingId: doel.id } : {}) } });
       // De afdeling volgt de categorie: de artikels staan daarna onder de juiste tegel in de kassa.
@@ -100,7 +105,7 @@ export class IndelingService {
         if (!body?.naarId) throw new BadRequestException(`In "${a.naam}" zitten nog artikels of categorieën. Kies eerst naar welke afdeling die gaan.`);
         if (body.naarId === id) throw new BadRequestException('Kies een andere afdeling.');
         const doel = await this.haalAfdeling(tx, body.naarId);
-        this.bevestig(this.verhuisGevolgen([a.naam], doel.naam), body?.forceer, `Als alles uit "${a.naam}" naar "${doel.naam}" verhuist`);
+        this.bevestig([...this.verhuisGevolgen([a.naam], doel.naam), ...await this.mcGevolgen(tx, this.uitAfdeling(id), doel)], body?.forceer, `Als alles uit "${a.naam}" naar "${doel.naam}" verhuist`);
         await tx.categorie.updateMany({ where: { afdelingId: id }, data: { afdelingId: doel.id } });
         await tx.product.updateMany({ where: { afdelingId: id }, data: { afdelingId: doel.id } });
         naar = ` Alles wat erin zat, staat nu in "${doel.naam}".`;
@@ -129,7 +134,7 @@ export class IndelingService {
           naar = ' De artikels staan nu zonder categorie in hun afdeling.';
         } else {
           const doel = await this.haalCategorie(tx, body.naarId);
-          if (doel.afdeling) this.bevestig(this.verhuisGevolgen(artikels.map((p) => p.afdeling?.naam ?? c.afdeling?.naam), doel.afdeling.naam), body?.forceer, `Als de artikels naar "${doel.naam}" verhuizen`);
+          if (doel.afdeling) this.bevestig([...this.verhuisGevolgen(artikels.map((p) => p.afdeling?.naam ?? c.afdeling?.naam), doel.afdeling.naam), ...await this.mcGevolgen(tx, { categorieId: id }, doel.afdeling)], body?.forceer, `Als de artikels naar "${doel.naam}" verhuizen`);
           await tx.product.updateMany({ where: { categorieId: id }, data: { categorieId: doel.id, ...(doel.afdelingId ? { afdelingId: doel.afdelingId } : {}) } });
           naar = ` De artikels staan nu in "${doel.naam}".`;
         }
@@ -146,6 +151,25 @@ export class IndelingService {
     if (zonderAllergenen(naar) && van.some((v) => !zonderAllergenen(v))) uit.push('de webshop toont bij deze artikels geen allergenen meer');
     if (!vastAfdeling(naar) && van.some((v) => v && vastAfdeling(v))) uit.push('deze artikels staan niet meer bij de menu\'s in de Feestbestellingen');
     return uit;
+  }
+  // Alles wat in een afdeling zit, ook wat er enkel via zijn categorie in zit.
+  private uitAfdeling(id: string): Prisma.ProductWhereInput {
+    return { OR: [{ afdelingId: id }, { afdelingId: null, categorie: { afdelingId: id } }] };
+  }
+  // Of iets met maaltijdcheques betaald mag worden, hangt mee af van de afdeling.
+  private async mcGevolgen(db: Db, waar: Prisma.ProductWhereInput, doel: McAfdeling): Promise<string[]> {
+    const artikels = await db.product.findMany({
+      where: { AND: [waar, { actief: true }] },
+      select: { isStatiegeld: true, isAlcohol: true, interneCode: true, maaltijdcheque: true, btwTarief: { select: { percentage: true } }, afdeling: true, categorie: { select: { afdeling: true } } },
+    });
+    let wel = 0, niet = 0;
+    for (const p of artikels) {
+      const nu = !mcReden(p, p.afdeling ?? p.categorie?.afdeling), straks = !mcReden(p, doel);
+      if (straks && !nu) wel++;
+      if (nu && !straks) niet++;
+    }
+    const zin = (n: number, hoe: string) => (n ? [`${n} ${n === 1 ? 'artikel telt' : 'artikels tellen'} ${hoe} mee voor maaltijdcheques`] : []);
+    return [...zin(wel, 'dan wel'), ...zin(niet, 'dan niet meer')];
   }
   private bevestig(gevolgen: string[], forceer: unknown, als: string) {
     if (gevolgen.length && forceer !== true) throw new ConflictException({ code: 'GEVOLGEN', kanForceren: true, message: `${als}: ${gevolgen.join(', en ')}. Toch doen?` });
@@ -169,7 +193,7 @@ export class IndelingService {
     return a;
   }
   private async haalCategorie(db: Db, id: unknown) {
-    const c = typeof id === 'string' && id ? await db.categorie.findUnique({ where: { id }, include: { afdeling: { select: { naam: true } } } }) : null;
+    const c = typeof id === 'string' && id ? await db.categorie.findUnique({ where: { id }, include: { afdeling: { select: { naam: true, maaltijdcheque: true } } } }) : null;
     if (!c) throw new NotFoundException('Die categorie bestaat niet (meer). Herlaad het scherm.');
     return c;
   }

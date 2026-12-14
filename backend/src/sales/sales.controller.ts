@@ -33,10 +33,10 @@ export class SalesController {
     return this.sales.annuleer(id, body?.reden);
   }
 
-  // PATCH /verkopen/:id/betaalwijze  -> betaalwijze van een verkoop wijzigen
+  // PATCH /verkopen/:id/betaalwijze  -> betaalwijze van een verkoop wijzigen (betalingen: in twee delen)
   @Patch(':id/betaalwijze')
-  wijzigBetaalwijze(@Param('id') id: string, @Body() body: { betaalwijze: Betaalwijze; wachtwoord: string }) {
-    return this.sales.wijzigBetaalwijze(id, body.betaalwijze, body.wachtwoord);
+  wijzigBetaalwijze(@Param('id') id: string, @Body() body: { betaalwijze: Betaalwijze; wachtwoord: string; betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[] }) {
+    return this.sales.wijzigBetaalwijze(id, body.betaalwijze, body.wachtwoord, body.betalingen);
   }
 
   // DELETE /verkopen/:id  -> verkoop volledig verwijderen. Enkel voor een

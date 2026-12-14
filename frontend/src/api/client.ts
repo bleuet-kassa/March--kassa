@@ -11,7 +11,7 @@ export type Product = {
   btwTarief: BtwTarief;
 };
 
-export type Betaalwijze = 'CASH' | 'BANCONTACT' | 'KAART' | 'OVERSCHRIJVING' | 'QR' | 'EIGEN_REKENING' | 'CADEAUBON';
+export type Betaalwijze = 'CASH' | 'BANCONTACT' | 'KAART' | 'OVERSCHRIJVING' | 'QR' | 'EIGEN_REKENING' | 'CADEAUBON' | 'MAALTIJDCHEQUE';
 
 // prijs = de stukprijs die de kassa toonde: intussen gewijzigd -> 409 PRIJS_GEWIJZIGD (niets afgerekend).
 export type AfrekenLijn = { productId: string; aantal: number; kortingPct?: number; bedrag?: number; prijs?: number };
@@ -157,6 +157,7 @@ export async function afrekenen(input: {
   rekeningBedrijfId?: string; // "op rekening": geboekt op bedrijf + lid
   rekeningLidId?: string;
   idempotencyKey?: string;
+  offline?: boolean; // uit de wachtrij: de prijzen van toen blijven gelden
 }): Promise<Ticket> {
   const res = await fetch(`${BASE}/verkopen`, {
     method: 'POST',
@@ -164,8 +165,8 @@ export async function afrekenen(input: {
     body: JSON.stringify(input),
   });
   if (!res.ok) {
-    // Met de code van de server (bv. PRIJS_GEWIJZIGD): de kassa reageert daar zelf op. Blijft een
-    // gewone Error (geen TypeError), dus de offline-wachtrij ziet het als serverfout zoals voorheen.
+    // Met de code en de status van de server: de kassa (bv. PRIJS_GEWIJZIGD) en de offline-wachtrij
+    // reageren daar zelf op.
     const body = await res.json().catch(() => null);
     const fout: ApiFout = new Error(body?.message ?? 'Afrekenen mislukt');
     if (typeof body?.code === 'string') fout.code = body.code;
@@ -180,6 +181,7 @@ export async function afrekenen(input: {
 export type VerkoopKort = {
   id: string; datum: string; totaal: number;
   betaalwijze: Betaalwijze | null; kanaal: string; leverwijze: string | null;
+  betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[]; // de delen, met hun bedrag
   verkoper: string | null; aantalLijnen: number;
   afgesloten?: boolean; geannuleerd?: boolean;
   // Op rekening / factuur: status die meebeweegt (nog te factureren → factuur X → betaald).
@@ -201,9 +203,10 @@ export async function annuleerVerkoop(id: string, reden?: string): Promise<Ticke
   }));
 }
 // De betaalwijze van een bestaande verkoop wijzigen (beheerderswachtwoord vereist).
-export async function wijzigVerkoopBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string): Promise<Ticket> {
+// betalingen: in twee delen (bv. een stuk met maaltijdcheques), samen het totaal van de verkoop.
+export async function wijzigVerkoopBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string, betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[]): Promise<Ticket> {
   return jsonOrThrow(await fetch(`${BASE}/verkopen/${id}/betaalwijze`, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ betaalwijze, wachtwoord }),
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ betaalwijze, wachtwoord, betalingen }),
   }));
 }
 // Een verkoop volledig verwijderen (harde delete). De server laat dit enkel toe
@@ -543,6 +546,8 @@ export type ProductVol = Product & {
   statiegeldProductId?: string | null;
   thtNodig?: boolean; // THT verplicht bij ontvangst
   factor?: string | null; // vaste prijsfactor: verkoopprijs = aankoopprijs × factor
+  maaltijdcheque?: boolean | null; // met maaltijdcheques te betalen: altijd, nooit of (leeg) vanzelf
+  mcReden?: string | null; // waarom het niet met maaltijdcheques kan (null = het kan; enkel in de artikellijst)
 };
 
 // Statiegeldsoorten (vaste bedragen, 0% BTW) — aan te maken vanuit kassa en beheer.
@@ -575,6 +580,7 @@ export type ProductInput = {
   leverancierId?: string | null;
   statiegeldProductId?: string | null; // statiegeldsoort die bij dit artikel hoort
   thtNodig?: boolean; // THT verplicht bij ontvangst
+  maaltijdcheque?: boolean | null; // altijd, nooit of (null) vanzelf
   factor?: number | null; // vaste prijsfactor (leeg = verkoopprijs met de hand)
   // De prijzen waarmee het formulier opende: zijn ze intussen gewijzigd, dan zet de server ze niet stil terug.
   prijsbasis?: { inkoopprijs: number | null; verkoopprijs: number; factor: number | null };
@@ -1117,7 +1123,7 @@ export type ScradaDagboekInstellingen = {
 };
 export type ScradaDagboek = { id: string; naam: string; actief: boolean; startDatum: string | null; laatsteDatum: string | null };
 export type ScradaCategorie = { id: string; naam: string; vatTypeID: string | null; pct?: number | null; positie?: number | null };
-export type ScradaBetaalmethode = { id: string; naam: string; cash: boolean; positie?: number | null };
+export type ScradaBetaalmethode = { id: string; naam: string; cash: boolean; maaltijdcheques?: boolean; positie?: number | null };
 export type ScradaDag = {
   id: string; volgnummer: number | null; datum: string; tot: string; totaal: number; aantalVerkopen: number;
   scradaStatus: string; scradaRef: string | null; scradaVerstuurdOp: string | null; scradaFout: string | null; inAanmerking: boolean;

@@ -4,13 +4,9 @@ import {
   getAfsluitAanvraag, bevestigAfsluitAanvraag, weigerAfsluitAanvraag, stuurAfsluitingNaarScrada,
   type AfsluitAanvraag, type Dagrapport, type AfsluitScrada,
 } from '../api/client';
+import { betaalNaam } from '../betaalNaam';
 
 const euro = (n: number) => '€ ' + Number(n).toFixed(2);
-const NAMEN: Record<string, string> = {
-  CASH: 'Cash', BANCONTACT: 'Bancontact', KAART: 'Kaart', OVERSCHRIJVING: 'Overschrijving', QR: 'QR-code',
-  CADEAUBON: 'Cadeaubon', EIGEN_REKENING: 'Eigen rekening', OP_REKENING: 'Op rekening', ONBEKEND: 'Op rekening', ONLINE: 'Online',
-};
-const betaalNaam = (b: string) => NAMEN[b] ?? b;
 
 type Data = AfsluitAanvraag & { rapport: Dagrapport | null; scrada?: AfsluitScrada | null };
 

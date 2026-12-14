@@ -7,6 +7,7 @@ import { ScradaService } from '../scrada/scrada.service';
 import { ScradaDagboekService } from '../scrada/scrada.dagboek.service';
 import { VerkoopfacturenService } from '../verkoopfacturen/verkoopfacturen.service';
 import { kassadag, boekdatumVan, TELT_IN_ONTVANGSTEN } from '../common/kassadag';
+import { betaalNaam } from '../common/betaalnaam';
 
 // Verkoop met lijnen + product-categorie + klant + betalingen (voor het rapport).
 type VerkoopVol = Prisma.VerkoopGetPayload<{
@@ -675,7 +676,8 @@ export class DagafsluitingService {
         factuur ? 'Factuur (B2B)' : v.kanaal === 'WEBSHOP' ? 'Webshop' : 'Kasticket',
         tekst(v.klant?.naam ?? 'Particulier'),
         tekst(v.klant?.btwNummer ?? ''),
-        v.betaalwijze ?? '',
+        // Gesplitst betaald (bv. een deel met maaltijdcheques): elke betaalwijze met haar bedrag.
+        v.betalingen.length > 1 ? v.betalingen.map((b) => `${betaalNaam(b.betaalwijze)} ${Number(b.bedrag).toFixed(2)}`).join(' + ') : betaalNaam(v.betaalwijze),
         r2(incl - btw).toFixed(2),
         r2(btw).toFixed(2),
         r2(incl).toFixed(2),

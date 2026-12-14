@@ -147,6 +147,7 @@ model Afdeling {
   id        String      @id @default(cuid())
   naam      String      @unique
   volgorde  Int         @default(0) // voor de weergavevolgorde (bv. tegels)
+  maaltijdcheque Boolean @default(true) // artikels uit deze afdeling tellen mee voor maaltijdcheques (voeding)
   createdAt DateTime    @default(now())
   categorieen Categorie[]
   producten Product[]
@@ -195,6 +196,8 @@ model Product {
   webshopFilters ProductFilter[] // filters in de webshop waar dit artikel onder valt
   // THT verplicht bij elke ontvangst (uit voor non-food, wijn en groenten, per artikel te kiezen).
   thtNodig     Boolean  @default(true)
+  // Betalen met maaltijdcheques: leeg = vanzelf (afdeling, btw en alcohol), anders altijd of nooit.
+  maaltijdcheque Boolean?
   // Vaste prijsfactor: verkoopprijs incl. btw = aankoopprijs × factor (naar boven op 5 cent).
   // Leeg = de verkoopprijs wordt met de hand bepaald.
   factor       Decimal? @db.Decimal(6, 3)
@@ -499,6 +502,7 @@ enum Betaalwijze {
   EIGEN_REKENING // eigen gebruik — telt NIET mee als omzet/inkomst
   QR             // betaald via QR-code
   CADEAUBON      // betaald met een cadeaubon
+  MAALTIJDCHEQUE // betaald met maaltijdcheques (enkel voeding, de rest via een tweede betaalwijze)
 }
 
 enum VerkoopKanaal {

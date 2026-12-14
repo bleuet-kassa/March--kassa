@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ScradaService } from '../scrada/scrada.service';
 import { ScradaDagboekService } from '../scrada/scrada.dagboek.service';
 import { MailService } from '../mail/mail.service';
+import { betaalNaam } from '../common/betaalnaam';
 
 // ---------------------------------------------------------------------------
 //  Verkoopfacturen uit de kassa.
@@ -166,12 +167,6 @@ export class VerkoopfacturenService {
     const perBtw = this.perBtwVan(lijnen);
     const jaar = brusselDatum(new Date()).slice(0, 4);
     const inst = await this.instellingen();
-    // Betaald = effectief aan de kassa betaald (ook gesplitst). "Overschrijving"
-    // (betaalt later) of "op rekening" = openstaand tot de beheerder het markeert.
-    const NU_BETAALD = new Set(['CASH', 'BANCONTACT', 'KAART', 'QR', 'CADEAUBON', 'ONLINE']);
-    const wijzen = v.betalingen.length ? v.betalingen.map((b) => String(b.betaalwijze)) : v.betaalwijze ? [String(v.betaalwijze)] : [];
-    const betaald = wijzen.length > 0 && wijzen.every((w) => NU_BETAALD.has(w));
-    const betaalwijze = wijzen.join('+') || null;
     // Zonder BTW-nummer (particulier): rekening in de kassa, niet naar Scrada; aparte reeks R…
     const naarScrada = !!klant.btw;
     const nummer = await this.volgendNummer(jaar, naarScrada ? 'SCRADA' : 'REKENING');
@@ -188,14 +183,27 @@ export class VerkoopfacturenService {
         totaalIncl: new Prisma.Decimal(r2(perBtw.reduce((s, p) => s + p.incl, 0))),
         perBtw: perBtw as unknown as Prisma.InputJsonValue,
         lijnen: lijnen as unknown as Prisma.InputJsonValue,
-        betaalstatus: betaald ? 'BETAALD' : 'OPENSTAAND',
-        betaaldOp: betaald ? v.datum : null,
-        betaalwijze: betaald ? (betaalwijze as string) : null,
+        ...this.betaalstand(v),
         verkopen: { connect: { id: v.id } },
       },
     });
     await this.prisma.verkoop.update({ where: { id: v.id }, data: { factuurGewenst: true, gefactureerd: true, gefactureerdOp: new Date() } });
     return f;
+  }
+  // Betaald = effectief aan de kassa betaald (ook gesplitst). "Overschrijving"
+  // (betaalt later) of "op rekening" = openstaand tot de beheerder het markeert.
+  private betaalstand(v: { datum: Date; betaalwijze: string | null; betalingen: { betaalwijze: string }[] }) {
+    const NU_BETAALD = new Set(['CASH', 'BANCONTACT', 'KAART', 'QR', 'CADEAUBON', 'MAALTIJDCHEQUE', 'ONLINE']);
+    const wijzen = v.betalingen.length ? v.betalingen.map((b) => String(b.betaalwijze)) : v.betaalwijze ? [String(v.betaalwijze)] : [];
+    const betaald = wijzen.length > 0 && wijzen.every((w) => NU_BETAALD.has(w));
+    return { betaalstatus: betaald ? 'BETAALD' : 'OPENSTAAND', betaaldOp: betaald ? v.datum : null, betaalwijze: betaald ? wijzen.join('+') : null };
+  }
+  // De betaalwijze van een ticket is verbeterd: ook op zijn eigen factuur, zolang die niet in Scrada
+  // staat en er nog niets apart op betaald is.
+  async werkTicketfactuurBij(verkoopId: string, db: Prisma.TransactionClient) {
+    const v = await db.verkoop.findUnique({ where: { id: verkoopId }, include: { betalingen: true, factuur: true } });
+    if (!v?.factuur || v.factuur.bron !== 'TICKET' || v.factuur.scradaStatus === 'VERSTUURD' || Number(v.factuur.betaaldBedrag) !== 0) return;
+    await db.verkoopfactuur.update({ where: { id: v.factuur.id }, data: this.betaalstand(v) });
   }
 
   // --- open aankopen op rekening (nog niet gefactureerd) ------------------------------
@@ -541,7 +549,7 @@ export class VerkoopfacturenService {
     ]);
     if (!klant && !bedrijf) throw new NotFoundException('Klant niet gevonden.');
     const gebruikers = new Map((await this.prisma.gebruiker.findMany({ select: { id: true, naam: true } })).map((g) => [g.id, g.naam]));
-    const BW: Record<string, string> = { CASH: 'cash', BANCONTACT: 'Bancontact', KAART: 'kaart', OVERSCHRIJVING: 'overschrijving', QR: 'QR', CADEAUBON: 'cadeaubon' };
+    const BW: Record<string, string> = { CASH: 'cash', BANCONTACT: 'Bancontact', KAART: 'kaart', OVERSCHRIJVING: 'overschrijving', QR: 'QR', CADEAUBON: 'cadeaubon', MAALTIJDCHEQUE: 'maaltijdcheques' };
 
     type BtwDeel = { pct: number; incl: number; btw: number };
     type Regel = { datum: Date; soort: 'AANKOOP' | 'FACTUUR' | 'BETALING'; omschrijving: string; detail: string; verkoopId: string | null; bedrag: number; status: string; telt: boolean; lid?: string | null; artikels?: string; factuurNummer?: string | null; gefactureerd?: boolean; factuurRef?: string | null; btw?: BtwDeel[] };
@@ -971,13 +979,21 @@ export class VerkoopfacturenService {
           return { lineType: 3, categoryID, vatTypeID: BTW_TYPE_BE[sleutel], vatPerc: pct, amount: r2(-incl), remark: `Factuur ${f.nummer} — ${f.klantNaam}`, correctionForInvoice: f.nummer, correctionForDate: datum, externalReference: `factuur:${f.id}:${datum}` };
         });
         // Betaalmethoden (negatief), zodat het kasboek/de betaalmethode in Scrada mee gecorrigeerd wordt.
-        let paymentMethods: { paymentMethodID: string; amount: number; externalReference: string }[] = [];
+        const paymentMethods: { paymentMethodID: string; amount: number; externalReference: string }[] = [];
         if (dag.betalingen) {
           const totaal = r2(ls.reduce((s, l) => s + l.totaalIncl, 0));
-          const sleutel = f.bron === 'MAANDFACTUUR' ? 'OP_REKENING' : (f.verkopen.find((v) => v.id === ls[0].verkoopId)?.betaalwijze ?? 'OP_REKENING');
-          const pm = dag.pmMap[sleutel] ?? dag.pmMap['OP_REKENING'];
-          if (!pm) throw new Error(`Geen Scrada-betaalmethode gekoppeld voor ${sleutel} (Boekhouding → koppeling).`);
-          paymentMethods = [{ paymentMethodID: pm, amount: r2(-totaal), externalReference: `factuur:${f.id}:${datum}` }];
+          const v = f.verkopen.find((x) => x.id === ls[0].verkoopId);
+          // Gesplitst betaald ticket: elk deel van zijn eigen betaalwijze af, zoals het in de dag geteld werd.
+          const gesplitst = f.bron === 'TICKET' && v && v.betalingen.length > 1 && Math.abs(v.betalingen.reduce((s, b) => s + Number(b.bedrag), 0) - totaal) < 0.005;
+          const delen: { betaalwijze: string; bedrag: number }[] = gesplitst ? v.betalingen.map((b) => ({ betaalwijze: String(b.betaalwijze), bedrag: Number(b.bedrag) }))
+            : [{ betaalwijze: f.bron === 'MAANDFACTUUR' ? 'OP_REKENING' : (v?.betaalwijze ?? 'OP_REKENING'), bedrag: totaal }];
+          for (const d of delen) {
+            const pm = dag.pmMap[d.betaalwijze] ?? dag.pmMap['OP_REKENING'];
+            if (!pm) throw new Error(`Geen Scrada-betaalmethode gekoppeld voor ${betaalNaam(d.betaalwijze)} (Boekhouding → koppeling).`);
+            const zelfde = paymentMethods.find((p) => p.paymentMethodID === pm);
+            if (zelfde) zelfde.amount = r2(zelfde.amount - d.bedrag);
+            else paymentMethods.push({ paymentMethodID: pm, amount: r2(-d.bedrag), externalReference: `factuur:${f.id}:${datum}` });
+          }
         }
         const res = await fetch(`${c.base}/v1/company/${c.company}/journal/${dag.journalID}/lines`, {
           method: 'PUT', headers: this.scrada.headers(c), body: JSON.stringify({ date: vandaag, lines, paymentMethods }),

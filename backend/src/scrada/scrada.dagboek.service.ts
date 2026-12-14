@@ -4,6 +4,7 @@ import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { ScradaService } from './scrada.service';
 import { boekdatumVan } from '../common/kassadag';
+import { betaalNaam } from '../common/betaalnaam';
 
 // ---------------------------------------------------------------------------
 //  Scrada-DAGONTVANGSTENBOEK: per afgesloten kassadag (Dagafsluiting) één
@@ -39,6 +40,10 @@ export type Dagboeking = { date: string; lines: Lijn[]; paymentMethods?: Betalin
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const SLEUTEL = 'scrada.dagboek';
+const euro = (n: number) => `€ ${n.toFixed(2).replace('.', ',')}`;
+const dagLang = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('nl-BE', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
+// Hoe een betaalmethode voor maaltijdcheques in Scrada kan heten.
+const MAALTIJDCHEQUES = /maaltijd|meal[ -]?voucher|repas|(titre|ticket)s?[ -]?rest/i;
 
 // Datum (JJJJ-MM-DD) van een tijdstip volgens de klok in Brussel.
 function brusselDatum(d: Date): string {
@@ -134,7 +139,7 @@ export class ScradaDagboekService {
   }
   async betaalmethoden(journalID: string) {
     const data = await this.get<unknown>(`/journal/${journalID}/paymentMethod`);
-    return this.lijst(data).map((p) => ({ id: String(p.id ?? ''), naam: this.naamVan(p), cash: p.isCash === true, positie: typeof p.position === 'number' ? p.position : null }));
+    return this.lijst(data).map((p) => { const naam = this.naamVan(p); return { id: String(p.id ?? ''), naam, cash: p.isCash === true, maaltijdcheques: MAALTIJDCHEQUES.test(naam), positie: typeof p.position === 'number' ? p.position : null }; });
   }
 
   // --- dagen ------------------------------------------------------------------
@@ -180,7 +185,7 @@ export class ScradaDagboekService {
         const b = r2(Number(bedrag));
         if (Math.abs(b) < 0.005) continue;
         const id = inst.pmMap[bw];
-        if (!id) ontbreekt.push(`betaalmethode voor ${bw}`);
+        if (!id) ontbreekt.push(`betaalmethode voor ${betaalNaam(bw)}${bw === 'MAALTIJDCHEQUE' ? ' (maak ze in Scrada aan bij het dagontvangstenboek, dan koppelt de kassa ze zelf)' : ''}`);
         const bestaand = paymentMethods.find((p) => p.paymentMethodID === (id ?? bw));
         if (bestaand) bestaand.amount = r2(bestaand.amount + b); // zelfde Scrada-methode: samenvoegen
         else paymentMethods.push({ paymentMethodID: id ?? bw, amount: b, externalReference: ref });
@@ -199,9 +204,21 @@ export class ScradaDagboekService {
     return { boeking: { date: boekdatumVan(a), lines, paymentMethods }, ontbreekt };
   }
 
+  // Maaltijdcheques kwamen er als betaalwijze later bij. Heeft het dagboek precies één betaalmethode
+  // met die naam, dan koppelt de kassa ze zelf; in elk ander geval kiest de beheerder in Boekhouding.
+  private async koppelMaaltijdcheques(a: Dagafsluiting) {
+    const inst = await this.instellingen();
+    const bedrag = Number(((a.perBetaalwijze as unknown) as Record<string, number> | null)?.MAALTIJDCHEQUE ?? 0);
+    if (Math.abs(bedrag) < 0.005 || !inst.betalingen || !inst.journalID || inst.pmMap.MAALTIJDCHEQUE || !this.scrada.config()) return;
+    const methoden = await this.betaalmethoden(inst.journalID).catch(() => []);
+    const zelfde = methoden.filter((m) => m.id && m.maaltijdcheques);
+    if (zelfde.length === 1) await this.zetInstellingen({ pmMap: { ...inst.pmMap, MAALTIJDCHEQUE: zelfde[0].id } });
+  }
+
   async preview(id: string) {
     const a = await this.prisma.dagafsluiting.findUnique({ where: { id } });
     if (!a) throw new NotFoundException('Dagafsluiting niet gevonden.');
+    await this.koppelMaaltijdcheques(a);
     const { boeking, ontbreekt } = await this.bouwBoeking(a);
     return { id: a.id, volgnummer: a.volgnummer, datum: boeking.date, totaal: Number(a.totaal), boeking, ontbreekt, status: a.scradaStatus, ref: a.scradaRef, fout: a.scradaFout };
   }
@@ -245,6 +262,16 @@ export class ScradaDagboekService {
       });
     }
   }
+  // Een afgesloten dag met ontvangsten die nog niet in Scrada staat, mag geen nul-dag worden: Scrada
+  // neemt enkel ingaven op volgorde aan, dus daarna kan die dag er nooit meer bij. Dagen van vóór de
+  // startdatum staan al in de boekhouding en tellen hier niet.
+  private async geenDagOverslaan(van: string, tot: string) {
+    const vanaf = await this.scrada.vanaf();
+    if (!vanaf) return;
+    const open = await this.prisma.dagafsluiting.findMany({ where: { tot: { gte: vanaf }, scradaStatus: { not: 'VERSTUURD' } }, orderBy: { tot: 'asc' } });
+    const vergeten = open.find((x) => { const d = boekdatumVan(x); return d >= van && d < tot && Math.abs(Number(x.totaal)) >= 0.005; });
+    if (vergeten) throw new BadRequestException(`${dagLang(boekdatumVan(vergeten))} (${euro(Number(vergeten.totaal))}) staat nog niet in Scrada. Verstuur die dag eerst (Boekhouding → dagontvangsten): Scrada neemt de dagen enkel op volgorde aan.`);
+  }
   // Vult de openingsdagen tussen de laatste ingave in Scrada en `tot` (exclusief) aan.
   private async vulGaten(journalID: string, tot: string, ref: string): Promise<number> {
     const info = await this.dagboekInfo(journalID);
@@ -253,6 +280,7 @@ export class ScradaDagboekService {
     if (tot < d) {
       throw new BadRequestException(`Deze dag (${tot}) ligt vóór de eerstvolgende ingavedatum van het dagboek in Scrada (${d}). Scrada eist chronologische ingave; deze dag kan niet meer toegevoegd worden.`);
     }
+    await this.geenDagOverslaan(d, tot);
     let n = 0;
     while (d < tot) {
       if (info.openDagen[new Date(d + 'T12:00:00Z').getUTCDay()]) {
@@ -287,6 +315,7 @@ export class ScradaDagboekService {
     const a = await this.prisma.dagafsluiting.findUnique({ where: { id } });
     if (!a) throw new NotFoundException('Dagafsluiting niet gevonden.');
     if (a.scradaStatus === 'VERSTUURD') return { verstuurd: false, melding: 'Deze dag is al verstuurd naar Scrada.', ref: a.scradaRef };
+    await this.koppelMaaltijdcheques(a);
     const inst = await this.instellingen();
     const { boeking, ontbreekt } = await this.bouwBoeking(a);
     if (ontbreekt.length) throw new BadRequestException(`Koppeling onvolledig: ${ontbreekt.join(', ')}.`);

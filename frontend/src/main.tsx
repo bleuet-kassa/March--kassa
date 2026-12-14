@@ -36,7 +36,8 @@ import { Login } from './pages/Login';
 import { getVerkoper, logout, zetVerkoper } from './auth';
 import { heeftRecht, isAdminRol } from './rechten';
 import { getIk, getVoorraadAlarm } from './api/client';
-import { syncQueue, queueCount } from './offline';
+import { syncQueue, queueCount, geweigerdeVerkopen } from './offline';
+import { GeweigerdeVerkopen } from './pages/kassa/GeweigerdeVerkopen';
 
 // Menulink Voorraad met een rode teller zolang er artikels (bijna) over de THT zijn.
 function VoorraadLink() {
@@ -60,9 +61,11 @@ function VoorraadLink() {
 function VerbindingStatus() {
   const [online, setOnline] = useState(navigator.onLine);
   const [wachtend, setWachtend] = useState(queueCount());
+  const [geweigerd, setGeweigerd] = useState(geweigerdeVerkopen().length);
+  const [toonGeweigerd, setToonGeweigerd] = useState(false);
 
   useEffect(() => {
-    const ververWachtend = () => setWachtend(queueCount());
+    const ververWachtend = () => { setWachtend(queueCount()); setGeweigerd(geweigerdeVerkopen().length); };
     const bij = async () => { setOnline(true); await syncQueue(); ververWachtend(); };
     const af = () => setOnline(false);
     window.addEventListener('online', bij);
@@ -96,6 +99,12 @@ function VerbindingStatus() {
           </button>
         </>
       )}
+      {geweigerd > 0 && (
+        <button onClick={() => setToonGeweigerd(true)} title="Afgerekend zonder verbinding, maar nog niet geboekt" style={{ cursor: 'pointer', border: '1px solid #fca5a5', background: '#fef2f2', color: '#b91c1c', borderRadius: 6, padding: '4px 10px', fontWeight: 700 }}>
+          {geweigerd} {geweigerd === 1 ? 'verkoop' : 'verkopen'} niet geboekt
+        </button>
+      )}
+      {toonGeweigerd && <GeweigerdeVerkopen sluit={() => setToonGeweigerd(false)} />}
     </span>
   );
 }

@@ -33,7 +33,7 @@ export const sleutel = () => `${Date.now().toString(36)}-${Math.random().toStrin
 export const aantalTekst = (l: { aantal: number; eenheid: string }) => (l.eenheid === 'KG' ? `${getal(l.aantal)} kg` : `${getal(l.aantal)} ×`);
 
 export const HERKOMST: [string, string][] = [['PAPIER', 'Papier'], ['MAIL', 'Mail'], ['SMS', 'Sms'], ['WHATSAPP', 'WhatsApp'], ['TELEFOON', 'Telefoon'], ['WINKEL', 'Winkel']];
-export const WIJZEN: [string, string][] = [['BANCONTACT', 'Bancontact'], ['CASH', 'Cash'], ['KAART', 'Kaart'], ['QR', 'QR-code'], ['OVERSCHRIJVING', 'Overschrijving'], ['CADEAUBON', 'Cadeaubon'], ['ANDERE', 'Andere']];
+export const WIJZEN: [string, string][] = [['BANCONTACT', 'Bancontact'], ['CASH', 'Cash'], ['KAART', 'Kaart'], ['QR', 'QR-code'], ['OVERSCHRIJVING', 'Overschrijving'], ['CADEAUBON', 'Cadeaubon'], ['MAALTIJDCHEQUE', 'Maaltijdcheques'], ['ANDERE', 'Andere']];
 export const VIA: Record<string, string> = { MAIL: 'mail', MAILPROGRAMMA: 'mail', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon' };
 
 // --- Kleine labels -----------------------------------------------------------------------------

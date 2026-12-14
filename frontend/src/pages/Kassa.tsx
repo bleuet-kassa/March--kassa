@@ -30,13 +30,16 @@ import {
 import { getVerkoper } from '../auth';
 import { drukEtiketAf, parseWeegBarcode } from '../etiket';
 import { DiversenKnoppen } from './kassa/Diversen';
+import { MaaltijdchequesPaneel } from './kassa/Maaltijdcheques';
+import { betaalNaam } from '../betaalNaam';
+import { exclCent, lijnCent, stukCent } from '../kassaBedrag';
 import {
   cacheProducten,
   getCachedProduct,
   getCachedProducten,
   ververCache,
   enqueue,
-  isNetwerkfout,
+  isOnbereikbaar,
 } from '../offline';
 import { heeftRecht } from '../rechten';
 import { maakZoekIndex, zoekOpNaam, zoektOpNaam, isCode } from '../kassaZoeken';
@@ -55,6 +58,7 @@ type Lijn = {
   vastAantal?: boolean; // aantal/gewicht ligt vast (bv. prijs/kg) — niet wijzigbaar
   retour?: boolean; // terugname/correctie: deze lijn wordt afgetrokken (negatief)
   statiegeld?: boolean; // statiegeldlijn: vast bedrag, geen korting, geen afronding
+  kg?: boolean; // per kilo verkocht (als het artikel intussen uit de lijst verdween)
   cadeaubon?: boolean; // verkochte cadeaubon: nooit korting, per stuk; krijgt een nummer in het register
 };
 
@@ -74,21 +78,6 @@ const rond5 = (euro: number) => rondBoven(euro, 5);
 const rondEuro = (euro: number) => rondBoven(euro, 100);
 
 const ADMIN_ROLLEN = ['BEHEER', 'BEHEERDER'];
-
-// Nette naam van een betaalwijze (voor de knoppen, het ticket en de dagafsluiting).
-function betaalNaam(b?: string | null): string {
-  switch (b) {
-    case 'CASH': return 'Cash';
-    case 'BANCONTACT': return 'Bancontact';
-    case 'KAART': return 'Kaart';
-    case 'OVERSCHRIJVING': return 'Overschrijving';
-    case 'QR': return 'QR-code';
-    case 'CADEAUBON': return 'Cadeaubon';
-    case 'EIGEN_REKENING': return 'Eigen rekening';
-    case 'ONLINE': return 'Online';
-    default: return b ?? '—';
-  }
-}
 
 // Kort waarschuwingsgeluidje (geen bestand nodig) — bv. bij een onbekende scan.
 function piep() {
@@ -135,6 +124,9 @@ type Bon = {
   split1Bedrag?: string;
   split2Bw?: Betaalwijze;
   split2Bedrag?: string;
+  // Maaltijdcheques: het gekozen bedrag in cent (leeg = zoveel als kan) en hoe de rest betaald wordt.
+  mcCent?: number;
+  mcRest?: Betaalwijze;
   // Factuur gewenst (klant met BTW-nr): bestaand bedrijf (op-rekening-lijst) of nieuwe klant.
   factuur?: boolean;
   factuurBedrijfId?: string;
@@ -191,6 +183,10 @@ export function Kassa() {
   // Cijferklavier voor het cash-ontvangen bedrag (touchscreen).
   const [ontvangstKlavier, setOntvangstKlavier] = useState(false);
   const [splitKlavier, setSplitKlavier] = useState<1 | 2 | null>(null); // welk split-bedrag met het cijferklavier
+  const [mcKlavier, setMcKlavier] = useState(false); // ander bedrag met maaltijdcheques
+  // Laatste poging per ticket. Nog eens op Afrekenen na een serverfout gaat met dezelfde sleutel, zodat
+  // een verkoop die toch doorkwam niet dubbel geboekt wordt. Verandert het ticket, dan is het een nieuwe.
+  const pogingen = useRef(new Map<string, { inhoud: string; sleutel: string }>());
   // Cijferklavier voor de manuele korting (%).
   const [kortingKlavier, setKortingKlavier] = useState(false);
   // Welke lijn krijgt een lijnkorting via het klavier (key van de lijn).
@@ -261,7 +257,12 @@ export function Kassa() {
   function patchBon(id: string, patch: Partial<Bon>) {
     setBonnen((bs) => bs.map((b) => (b.id === id ? { ...b, ...patch } : b)));
   }
+  // Terwijl een ticket afgerekend wordt, komt er niets meer bij: dat zou mee verdwijnen zonder dat het
+  // betaald is. Hetzelfde voor een scan die pas klaar is als het ticket al weg is.
+  const afrekenBon = useRef<string | null>(null);
+  const [gemist, setGemist] = useState(false);
   function setLijnen(updater: Lijn[] | ((l: Lijn[]) => Lijn[])) {
+    if (afrekenBon.current === bon.id || !bonnenRef.current.some((b) => b.id === bon.id)) { piep(); setGemist(true); return; }
     setBonnen((bs) => bs.map((b) => (b.id === bon.id
       ? { ...b, lijnen: typeof updater === 'function' ? updater(b.lijnen) : updater }
       : b)));
@@ -498,6 +499,7 @@ export function Kassa() {
           kortingPct: 0,
           retour: retourModus,
           statiegeld: !!p.isStatiegeld,
+          kg: p.eenheid === 'KG',
         },
       ];
       // Artikel met statiegeld: het statiegeld komt automatisch mee op het ticket.
@@ -658,7 +660,7 @@ export function Kassa() {
   // Staat er een venster open (ticket, weegvenster, klavier, nieuw artikel...)? Dan geen getypte
   // tekst naar het scanvak erachter sturen.
   const vensterOpen = !!ticket || startscherm || !!weegProduct || !!vrijProduct || nieuwArtikel !== null || koppelCode !== null || leeggoedOpen
-    || ontvangstKlavier || splitKlavier !== null || kortingKlavier || kortingLijn !== null || aantalLijn !== null || !!bonPopup;
+    || ontvangstKlavier || splitKlavier !== null || mcKlavier || kortingKlavier || kortingLijn !== null || aantalLijn !== null || !!bonPopup;
   // Steeds de nieuwste scanCode (met het actieve ticket) voor de globale opvang. Snel getypte
   // letters zonder Enter die geen gekende barcode zijn, gaan naar het zoekvak in plaats van
   // "Onbekende barcode". Met Enter (zoals een scanner) blijft het een scan: een onbekende
@@ -749,50 +751,52 @@ export function Kassa() {
   // De hoogste van de gekozen regeling en de manueel ingetikte korting geldt
   // als verkoopbrede korting (los van een eventuele lijnkorting).
   const saleKortingPct = Math.max(regelingPct, handkorting);
-  const saleFactor = 1 - saleKortingPct / 100;
   const kortingReden = saleKortingPct > 0
     ? (handkorting >= regelingPct ? `Korting ${handkorting}%` : `${gekozenRegeling!.naam} ${regelingPct}%`)
     : undefined;
-  // Lijnkorting (enkel op deze lijn). De nettoprijs is de stukprijs ná lijnkorting;
-  // de verkoopbrede korting komt daar bovenop op het subtotaal.
-  // Statiegeld en cadeaubonnen: nooit korting (zelfde regel als de server).
+  // Elk bedrag komt uit kassaBedrag.ts: in centen en met dezelfde afrondingen als de server, zodat het
+  // scherm toont wat er geboekt wordt. Statiegeld en cadeaubonnen: nooit korting.
+  const perId = useMemo(() => new Map(producten.map((p) => [p.id, p])), [producten]);
   const geenKorting = (l: Lijn) => !!(l.statiegeld || l.cadeaubon);
   const lijnKorting = (l: Lijn) => (geenKorting(l) ? 0 : Math.min(100, Math.max(l.kortingPct || 0, 0)));
-  const nettoPrijs = (l: Lijn) => l.prijs * (1 - lijnKorting(l) / 100);
   // Weeglijn (prijs/kg × gewicht): het gewogen lijntotaal wordt op 5 cent afgerond.
-  const isWeegLijn = (l: Lijn) => (!!l.vrijBedrag && !!l.vastAantal) || producten.find((p) => p.id === l.productId)?.eenheid === 'KG';
-  // Het aangerekende lijnbedrag (ná lijnkorting, vóór verkoopkorting): bij een
-  // weeglijn afgerond op 5 cent; bij stuk/diversen is de prijs zelf al afgerond.
-  const lijnBedrag = (l: Lijn) => {
-    const ruw = nettoPrijs(l) * tekenAantal(l);
-    return isWeegLijn(l) ? rond5(ruw) : ruw;
+  const isWeegLijn = (l: Lijn) => { const p = perId.get(l.productId); return p ? p.eenheid === 'KG' : !!l.kg || (!!l.vrijBedrag && !!l.vastAantal); };
+  const rekenLijn = (l: Lijn) => ({ prijs: l.prijs, aantal: tekenAantal(l), kortingPct: l.kortingPct, vast: geenKorting(l), weeg: isWeegLijn(l) });
+  // De stukprijs en het lijnbedrag ná de lijnkorting; de verkoopbrede korting staat apart bij het totaal.
+  const nettoPrijs = (l: Lijn) => stukCent(rekenLijn(l)) / 100;
+  const lijnBedrag = (l: Lijn) => lijnCent(rekenLijn(l)) / 100;
+  const teBetalenCent = (l: Lijn) => lijnCent(rekenLijn(l), saleKortingPct);
+  const subtotaal = lijnen.reduce((s, l) => s + lijnCent(rekenLijn(l)), 0) / 100;
+  const totaalCent = lijnen.reduce((s, l) => s + teBetalenCent(l), 0);
+  const totaal = totaalCent / 100;
+
+  // BTW-uitsplitsing per tarief, lijn per lijn zoals de server ze boekt.
+  const perBtw = new Map<number, { maatstaf: number; btw: number }>();
+  for (const l of lijnen) {
+    const excl = exclCent(teBetalenCent(l), l.btwPercentage);
+    const rij = perBtw.get(l.btwPercentage) ?? { maatstaf: 0, btw: 0 };
+    perBtw.set(l.btwPercentage, { maatstaf: rij.maatstaf + excl, btw: rij.btw + teBetalenCent(l) - excl });
+  }
+  const btwOverzicht = [...perBtw.entries()].sort((a, b) => a[0] - b[0])
+    .map(([percentage, r]) => ({ percentage, maatstaf: r.maatstaf / 100, btw: r.btw / 100 }));
+
+  // Maaltijdcheques zijn enkel voor voeding. De kassa splitst zelf: zoveel als kan met maaltijdcheques,
+  // de rest met een tweede betaalwijze. Of een artikel meetelt, zegt de server (mcReden); een lijn die
+  // niet in de artikellijst staat (Diversen) volgt haar btw.
+  const mcReden = (l: Lijn): string | null => {
+    if (l.statiegeld) return 'leeggoed';
+    if (l.cadeaubon) return 'cadeaubon';
+    const p = perId.get(l.productId);
+    if (p?.mcReden !== undefined) return p.mcReden;
+    if (l.isAlcohol) return 'alcohol';
+    return l.btwPercentage > 0 && l.btwPercentage <= 12 ? null : 'geen voeding';
   };
-
-  const subtotaal = useMemo(
-    () => lijnen.reduce((s, l) => s + lijnBedrag(l), 0),
-    [lijnen],
-  );
-  // Statiegeld en cadeaubonnen vallen buiten de verkoopbrede korting (vast bedrag).
-  const statiegeldSub = useMemo(() => lijnen.filter(geenKorting).reduce((s, l) => s + lijnBedrag(l), 0), [lijnen]);
-  const totaal = Math.round(((subtotaal - statiegeldSub) * saleFactor + statiegeldSub) * 100) / 100;
-
-  // BTW-uitsplitsing per tarief (na lijnkorting, dan geschaald met de
-  // verkoopbrede korting). De server rekent het definitief uit bij het afrekenen.
-  const btwOverzicht = useMemo(() => {
-    const per = new Map<number, { maatstaf: number; btw: number }>();
-    for (const l of lijnen) {
-      // Alles behalve statiegeld en cadeaubonnen schaalt mee met de verkoopbrede korting (hieronder ×saleFactor).
-      const bruto = geenKorting(l) && saleFactor > 0 ? lijnBedrag(l) / saleFactor : lijnBedrag(l);
-      const excl = bruto / (1 + l.btwPercentage / 100);
-      const rij = per.get(l.btwPercentage) ?? { maatstaf: 0, btw: 0 };
-      rij.maatstaf += excl;
-      rij.btw += bruto - excl;
-      per.set(l.btwPercentage, rij);
-    }
-    return [...per.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([percentage, r]) => ({ percentage, maatstaf: r.maatstaf * saleFactor, btw: r.btw * saleFactor }));
-  }, [lijnen, saleFactor]);
+  const mcActief = betaalwijze === 'MAALTIJDCHEQUE' && !bon.opRekening && !bon.gesplitst;
+  const mcVoeding = lijnen.filter((l) => mcReden(l) === null).reduce((s, l) => s + teBetalenCent(l), 0);
+  const mcMaxCent = Math.max(0, Math.min(mcVoeding, totaalCent)); // een retour op het ticket haalt er eerst af
+  const mcCent = Math.min(bon.mcCent ?? mcMaxCent, mcMaxCent);
+  const mcRestCent = totaalCent - mcCent;
+  const mcRest: Betaalwijze = bon.mcRest ?? 'BANCONTACT';
 
   // De afdeling van een product: rechtstreeks, anders via zijn categorie.
   const prodAfd = (p: ProductVol) => p.afdelingId ?? p.categorie?.afdelingId ?? null;
@@ -828,17 +832,18 @@ export function Kassa() {
   }, [producten, afdId, catId]);
 
   const ontvangenNum = Number(ontvangen.replace(',', '.'));
-  const teruggeven =
-    betaalwijze === 'CASH' && ontvangen && !Number.isNaN(ontvangenNum)
-      ? ontvangenNum - totaal
-      : null;
   const cash = betaalwijze === 'CASH' && !bon.opRekening && !bon.gesplitst;
   // Netto terugbetaling (retour groter dan de verkoop): dit geld geven we cash
   // terug uit de lade — nooit via Bancontact/Kaart. (Op rekening blijft wel: dan
   // verrekenen we het op de rekening van het bedrijf.)
   const isTerugbetaling = totaal < 0;
-  const cashTeVeel = cash && totaal > CASH_LIMIET;
-  const cashTeWeinig = cash && !isTerugbetaling && ontvangen !== '' && ontvangenNum < totaal;
+  // Wat de klant cash moet geven: alles, of de rest na de maaltijdcheques (null = niets).
+  const cashDeel = cash ? totaal : mcActief && mcRest === 'CASH' && mcRestCent > 0 ? mcRestCent / 100 : null;
+  const teruggeven = cashDeel != null && !isTerugbetaling && ontvangen && !Number.isNaN(ontvangenNum)
+    ? Math.round((ontvangenNum - cashDeel) * 100) / 100
+    : null;
+  const cashTeVeel = cashDeel != null && cashDeel > CASH_LIMIET;
+  const cashTeWeinig = teruggeven != null && teruggeven < 0;
 
   // Bancontact/Kaart kan je niet gebruiken om cash terug te geven: bij een netto
   // terugbetaling (en niet op rekening) zetten we de betaalwijze op Cash.
@@ -856,43 +861,48 @@ export function Kassa() {
   const splitBedrag2 = parseBedrag(bon.split2Bedrag);
   const splitVerschil = Math.round((splitBedrag1 + splitBedrag2 - totaal) * 100) / 100; // 0 = klopt
   const splitOk = Math.abs(splitVerschil) < 0.01;
+  // De delen van een gesplitste betaling of van een deel met maaltijdcheques (undefined = één betaalwijze).
+  const delen: { betaalwijze: Betaalwijze; bedrag: number }[] | undefined = bon.gesplitst
+    ? [{ betaalwijze: bon.split1Bw!, bedrag: splitBedrag1 }, { betaalwijze: bon.split2Bw!, bedrag: splitBedrag2 }].filter((b) => Math.abs(b.bedrag) > 0.001)
+    : mcActief && mcRestCent > 0
+      ? [{ betaalwijze: 'MAALTIJDCHEQUE', bedrag: mcCent / 100 }, { betaalwijze: mcRest, bedrag: mcRestCent / 100 }]
+      : undefined;
+  const nietAfrekenen = !lijnen.length || bezig || cashTeVeel || cashTeWeinig || !bon.verkoperId || (bon.gesplitst && !splitOk) || (mcActief && mcMaxCent <= 0);
+
+  // Een andere betaalwijze kiezen begint opnieuw: geen bedragen van de vorige keuze.
+  function kiesBetaalwijze(b: Betaalwijze) {
+    const zelfde = b === betaalwijze && !bon.opRekening && !bon.gesplitst;
+    patchBon(bon.id, { betaalwijze: b, opRekening: false, gesplitst: false, ...(zelfde ? {} : { ontvangen: '', mcCent: undefined, mcRest: undefined }) });
+  }
 
   // Bouwt een ticket lokaal (voor het offline-geval), identiek aan het serverticket.
   function lokaalTicket(key: string): TicketData {
-    const o = ontvangenNum;
-    const cash = betaalwijze === 'CASH' && !Number.isNaN(o);
-    const splitLijnen = bon.gesplitst
-      ? [{ betaalwijze: bon.split1Bw!, bedrag: splitBedrag1 }, { betaalwijze: bon.split2Bw!, bedrag: splitBedrag2 }].filter((b) => Math.abs(b.bedrag) > 0.001)
-      : undefined;
     return {
       id: 'offline-' + key.slice(0, 8),
       datum: new Date().toISOString(),
-      betaalwijze: bon.gesplitst ? null : betaalwijze,
-      betalingen: splitLijnen,
+      betaalwijze: bon.opRekening || delen ? null : betaalwijze,
+      betalingen: delen,
       verkoper: verkopers.find((v) => v.id === bon.verkoperId)?.naam ?? getVerkoper()?.naam ?? null,
       offline: true,
-      totaal: Math.round(totaal * 100) / 100,
-      ontvangen: cash ? o : null,
-      teruggeven: cash ? Math.round((o - totaal) * 100) / 100 : null,
+      totaal,
+      ontvangen: teruggeven != null ? ontvangenNum : null,
+      teruggeven,
       kortingReden,
       verkoopKortingPct: saleKortingPct || null,
-      subtotaal: Math.round(subtotaal * 100) / 100,
+      subtotaal,
       lijnen: lijnen.map((l) => ({
         naam: l.retour ? `Retour: ${l.naam}` : l.naam,
         aantal: tekenAantal(l),
-        eenheidsprijs: Math.round(nettoPrijs(l) * 100) / 100, // ná lijnkorting
+        eenheidsprijs: nettoPrijs(l), // ná lijnkorting
         btwPercentage: l.btwPercentage,
-        totaal: Math.round(lijnBedrag(l) * 100) / 100, // ná lijnkorting (weeg afgerond), vóór verkoopkorting
+        totaal: lijnBedrag(l), // ná lijnkorting (weeg afgerond), vóór verkoopkorting
         kortingPct: l.kortingPct || null,
         origineelTotaal: l.kortingPct ? Math.round(l.prijs * tekenAantal(l) * 100) / 100 : null,
       })),
-      btwOverzicht: btwOverzicht.map((b) => ({
-        percentage: b.percentage,
-        maatstaf: Math.round(b.maatstaf * 100) / 100,
-        btw: Math.round(b.btw * 100) / 100,
-      })),
-      // Het cadeaubonnummer komt van de server: pas na de synchronisatie in het register.
-      cadeaubonVolgt: lijnen.some((l) => l.cadeaubon && tekenAantal(l) > 0),
+      btwOverzicht,
+      // Het nummer van een cadeaubon of tegoedbon komt van de server: pas na de synchronisatie in het register.
+      cadeaubonVolgt: lijnen.some((l) => l.cadeaubon && tekenAantal(l) > 0)
+        || (!bon.opRekening && (delen ?? [{ betaalwijze, bedrag: totaal }]).some((d) => d.betaalwijze === 'CADEAUBON' && d.bedrag < 0)),
     };
   }
 
@@ -910,6 +920,7 @@ export function Kassa() {
         if (ontbreekt.length) { setFout(`Op rekening kan enkel met volledige klantgegevens — ontbreekt: ${ontbreekt.join(', ')}.`); return; }
       }
     }
+    if (mcActief && mcMaxCent <= 0) { setFout('Op dit ticket staat niets dat met maaltijdcheques betaald kan worden. Kies een andere betaalwijze.'); return; }
     if (bon.gesplitst && !splitOk) { setFout(`De gesplitste betalingen komen niet overeen met het te betalen bedrag (verschil € ${splitVerschil.toFixed(2)}).`); return; }
     if (bon.factuur && !bon.opRekening && !bon.factuurBedrijfId && !bon.factuurKlantId && !bon.factuurNaam?.trim()) { setFout('Kies voor de factuur/rekening een bestaande klant, of vul minstens de naam in.'); return; }
     // Het nummer van een cadeaubon komt van de server: zonder internet kan je er geen verkopen.
@@ -934,26 +945,19 @@ export function Kassa() {
       : bon.factuur
         ? (bon.factuurBedrijfId ? { bedrijfId: bon.factuurBedrijfId } : bon.factuurKlantId ? { klantId: bon.factuurKlantId } : nieuweKlant())
         : undefined;
-    // Gesplitste betaling: de deelbetalingen (max. 2, lege bedragen weglaten).
-    const betalingen = bon.gesplitst
-      ? [{ betaalwijze: bon.split1Bw!, bedrag: splitBedrag1 }, { betaalwijze: bon.split2Bw!, bedrag: splitBedrag2 }].filter((b) => Math.abs(b.bedrag) > 0.001)
-      : undefined;
     const gesloten = bon.id; // welk ticket we afsluiten
+    afrekenBon.current = gesloten;
     setBezig(true);
     setFout('');
-    const key =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : String(Date.now()) + Math.random().toString(16).slice(2);
-    const payload = {
+    const verkoop = {
       lijnen: lijnen.map((l) => ({
         productId: l.productId,
         aantal: tekenAantal(l), // negatief bij een retour → trekt af (ook van de rekening)
         kortingPct: l.kortingPct || undefined, // enkel de lijnkorting
         bedrag: l.vrijBedrag ? l.prijs : undefined, // vrij bedrag voor diversen/cadeaubon
       })),
-      betaalwijze: bon.opRekening || bon.gesplitst ? undefined : betaalwijze,
-      betalingen, // gesplitste betaling (of undefined)
+      betaalwijze: bon.opRekening || delen ? undefined : betaalwijze,
+      betalingen: delen, // max. 2 delen (of undefined)
       factuur: factuurKeuze, // factuur gewenst (per ticket), of undefined
       ontvangen: cash && !isTerugbetaling && ontvangen !== '' && !Number.isNaN(ontvangenNum) ? ontvangenNum : undefined,
       gebruikerId: bon.verkoperId,
@@ -961,26 +965,33 @@ export function Kassa() {
       verkoopKortingPct: saleKortingPct || undefined, // verkoopbrede korting
       rekeningBedrijfId: bon.opRekening && bon.rekeningBedrijfId ? bon.rekeningBedrijfId : undefined,
       rekeningLidId: bon.opRekening && bon.rekeningBedrijfId ? bon.rekeningLidId : undefined,
-      idempotencyKey: key,
     };
-    // Online: met de prijs die de kassa toont. Is die intussen gewijzigd (bv. een ingelezen factuur
-    // op een andere pc), dan weigert de server en tonen we eerst de nieuwe prijs, in plaats van
-    // stil een ander bedrag aan te rekenen. Een verkoop in de offline-wachtrij gaat zonder (die
-    // mag nooit geweigerd worden: de wachtrij laat een geweigerde verkoop vallen).
+    const inhoud = JSON.stringify(verkoop);
+    const vorige = pogingen.current.get(gesloten);
+    const key = vorige?.inhoud === inhoud ? vorige.sleutel : genKey();
+    pogingen.current.set(gesloten, { inhoud, sleutel: key });
+    // Met de prijs die de kassa toont. Is die intussen gewijzigd (bv. een ingelezen factuur op een
+    // andere pc), dan weigert de server en tonen we eerst de nieuwe prijs, in plaats van stil een
+    // ander bedrag aan te rekenen. In de offline-wachtrij blijft de getoonde prijs juist gelden.
     const metPrijs = {
-      ...payload,
-      lijnen: payload.lijnen.map((x, i) => ({ ...x, prijs: lijnen[i].vrijBedrag || lijnen[i].cadeaubon ? undefined : lijnen[i].prijs })),
+      ...verkoop,
+      idempotencyKey: key,
+      lijnen: verkoop.lijnen.map((x, i) => ({ ...x, prijs: lijnen[i].vrijBedrag || lijnen[i].cadeaubon ? undefined : lijnen[i].prijs })),
     };
     try {
       const t = await afrekenen(metPrijs);
-      setTicket(t);
+      // Een rest die cash betaald is: het wisselgeld ook op dit ticket.
+      setTicket(mcActief && teruggeven != null ? { ...t, ontvangen: ontvangenNum, teruggeven } : t);
       const verkocht = (t.cadeaubonnen ?? []).filter((b) => !b.geannuleerd);
       if (verkocht.length) setBonPopup(verkocht);
       sluitVerkochtBon(gesloten);
     } catch (e) {
-      if (isNetwerkfout(e)) {
-        // Internet weg: verkoop lokaal bewaren en het ticket toch tonen.
-        enqueue({ idempotencyKey: key, payload, tijd: Date.now() });
+      afrekenBon.current = null; // er is een antwoord: het ticket aanpassen mag weer
+      if (isOnbereikbaar(e)) {
+        // Internet weg of de server herstart: de verkoop lokaal bewaren, met de prijzen die de klant
+        // zag, en het ticket toch tonen. Kwam ze toch door, dan herkent de server de sleutel.
+        const artikels = `${lijnen.slice(0, 4).map((l) => `${tekenAantal(l)} × ${l.naam}`).join(', ')}${lijnen.length > 4 ? ' …' : ''}`;
+        enqueue({ idempotencyKey: key, payload: { ...metPrijs, offline: true }, tijd: Date.now(), totaal, artikels });
         setTicket(lokaalTicket(key));
         sluitVerkochtBon(gesloten);
       } else if ((e as ApiFout).code === 'PRIJS_GEWIJZIGD') {
@@ -993,6 +1004,7 @@ export function Kassa() {
         setFout(e instanceof Error ? e.message : 'Afrekenen mislukt');
       }
     } finally {
+      afrekenBon.current = null;
       setBezig(false);
     }
   }
@@ -1000,6 +1012,7 @@ export function Kassa() {
   // Na een afgeronde verkoop verdwijnt dat ticket; blijft er geen enkel over,
   // dan starten we meteen een vers, leeg ticket.
   function sluitVerkochtBon(id: string) {
+    pogingen.current.delete(id);
     setBonnen((bs) => {
       const rest = bs.filter((b) => b.id !== id);
       return rest.length ? rest : [maakBon()];
@@ -1014,9 +1027,18 @@ export function Kassa() {
     setBarcode(''); setGekozen(-1); // geen zoektekst van de vorige klant in het scanvak
   }
 
+  // Wat geweigerd werd, is niet aangerekend: dit blijft staan, ook boven het ticket, tot iemand het zag.
+  const gemistMelding = gemist && (
+    <div role="alert" style={{ display: 'flex', gap: 12, alignItems: 'center', maxWidth: 560, boxSizing: 'border-box', margin: '8px 0', padding: '10px 12px', borderRadius: 8, border: '2px solid #b91c1c', background: '#fef2f2', color: '#991b1b', fontWeight: 600 }}>
+      <span style={{ flex: 1 }}>Wat je tijdens het afrekenen scande of tikte, telde niet mee. Kijk het ticket na en doe dat opnieuw.</span>
+      <button type="button" onClick={() => setGemist(false)} style={{ ...knopMini, padding: '10px 16px' }}>OK</button>
+    </div>
+  );
+
   if (ticket) {
     return (
       <>
+        {gemistMelding}
         {/* Met een cadeaubon: eerst het nummer tonen en laten bevestigen, dan pas afdrukken
             (het nummer staat ook op het ticket). */}
         <TicketWeergave ticket={ticket} onNieuw={nieuweVerkoop} autoPrint={!bonPopup} />
@@ -1028,7 +1050,7 @@ export function Kassa() {
   // QR-code als betaalwijze: actief sinds de backend-herstart die ze in de
   // database activeerde.
   const QR_ACTIEF = true;
-  const betaalwijzen: Betaalwijze[] = ['BANCONTACT', 'KAART', 'CASH', 'OVERSCHRIJVING', ...(QR_ACTIEF ? ['QR' as Betaalwijze] : []), 'EIGEN_REKENING'];
+  const betaalwijzen: Betaalwijze[] = ['BANCONTACT', 'KAART', 'CASH', 'MAALTIJDCHEQUE', 'OVERSCHRIJVING', ...(QR_ACTIEF ? ['QR' as Betaalwijze] : []), 'EIGEN_REKENING'];
 
   const aantalArtikels = lijnen.reduce((s, l) => s + (l.vastAantal ? 1 : Math.abs(l.aantal)), 0);
 
@@ -1148,6 +1170,7 @@ export function Kassa() {
           )}
         </div>
         {geenTreffer && <p style={{ color: '#b45309', margin: '6px 0 0' }}>Geen artikel gevonden voor "{barcode.trim()}".</p>}
+        {gemistMelding}
         {fout && <p style={{ color: 'crimson' }}>{fout}</p>}
         {bon.prijsMelding && (
           <p style={{ color: '#1e40af', background: '#eff6ff', borderRadius: 8, padding: '6px 10px', display: 'flex', gap: 8, alignItems: 'flex-start' }}>
@@ -1427,7 +1450,7 @@ export function Kassa() {
             <div style={{ fontSize: 13, color: '#666', marginBottom: 6 }}>Betaalwijze</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {betaalwijzen.map((b) => {
-                const actief = !bon.opRekening && betaalwijze === b;
+                const actief = !bon.opRekening && !bon.gesplitst && betaalwijze === b;
                 // Bij een terugbetaling enkel Cash toelaten (geld uit de lade).
                 const geblokkeerd = isTerugbetaling && b !== 'CASH';
                 return (
@@ -1435,7 +1458,7 @@ export function Kassa() {
                     key={b}
                     disabled={geblokkeerd}
                     title={geblokkeerd ? 'Een terugbetaling geef je cash terug' : undefined}
-                    onClick={() => { setBetaalwijze(b); patchBon(bon.id, { opRekening: false }); }}
+                    onClick={() => kiesBetaalwijze(b)}
                     style={{ flex: '1 1 45%', padding: '10px 4px', borderRadius: 6, cursor: geblokkeerd ? 'not-allowed' : 'pointer', border: actief ? '2px solid #2563eb' : '1px solid #ccc', background: actief ? '#eff6ff' : '#fff', fontWeight: actief ? 600 : 400, opacity: geblokkeerd ? 0.4 : 1 }}
                   >
                     {betaalNaam(b)}
@@ -1455,6 +1478,15 @@ export function Kassa() {
                 Gesplitst / cadeaubon
               </button>
             </div>
+            {mcActief && lijnen.length > 0 && (
+              <MaaltijdchequesPaneel
+                bedragCent={mcCent} maxCent={mcMaxCent} restCent={mcRestCent} rest={mcRest}
+                nietMee={lijnen.map((l) => ({ key: l.key, naam: l.naam, aantal: isWeegLijn(l) ? `${l.aantal} kg` : `${l.aantal} ×`, cent: teBetalenCent(l), reden: mcReden(l) ?? '' })).filter((n) => n.reden && n.cent > 0)}
+                kiesRest={(b) => patchBon(bon.id, { mcRest: b, ontvangen: '' })}
+                anderBedrag={() => setMcKlavier(true)}
+                maximum={() => patchBon(bon.id, { mcCent: undefined, ontvangen: '' })}
+              />
+            )}
             {/* Factuur gewenst (klant met BTW-nr): per ticket; betaald of niet, de factuur gaat als concept naar Scrada. */}
             {!bon.opRekening && (
               <div style={{ marginTop: 10 }}>
@@ -1650,9 +1682,9 @@ export function Kassa() {
             </div>
           )}
 
-          {!bon.opRekening && !bon.gesplitst && betaalwijze === 'CASH' && !isTerugbetaling && (
+          {cashDeel != null && !isTerugbetaling && (
             <div style={{ marginTop: 12 }}>
-              <label style={{ fontSize: 13, color: '#666' }}>Ontvangen</label>
+              <label style={{ fontSize: 13, color: '#666' }}>{mcActief ? `Cash ontvangen voor de rest (€ ${cashDeel.toFixed(2)})` : 'Ontvangen'}</label>
               <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                 <input
                   value={ontvangen}
@@ -1686,11 +1718,11 @@ export function Kassa() {
           )}
           <button
             onClick={afrekenenNu}
-            disabled={!lijnen.length || bezig || cashTeVeel || cashTeWeinig || !bon.verkoperId || (bon.gesplitst && !splitOk)}
+            disabled={nietAfrekenen}
             style={{
               width: '100%', marginTop: 12, padding: 14, fontSize: 18, fontWeight: 700,
               borderRadius: 8, border: 'none', cursor: 'pointer', color: '#fff',
-              background: !lijnen.length || bezig || cashTeVeel || cashTeWeinig || !bon.verkoperId || (bon.gesplitst && !splitOk) ? '#9ca3af' : '#16a34a',
+              background: nietAfrekenen ? '#9ca3af' : '#16a34a',
             }}
           >
             {bezig ? 'Bezig…' : 'Afrekenen'}
@@ -1720,10 +1752,21 @@ export function Kassa() {
       {ontvangstKlavier && (
         <BedragModal
           titel="Ontvangen (cash)"
-          subtitel={`Te betalen: € ${totaal.toFixed(2)}`}
+          subtitel={`Te betalen: € ${(cashDeel ?? totaal).toFixed(2)}`}
           bevestigLabel="Bevestigen"
           onBevestig={(b) => { setOntvangen(b.toFixed(2)); setOntvangstKlavier(false); }}
           onSluit={() => setOntvangstKlavier(false)}
+        />
+      )}
+
+      {mcKlavier && (
+        <BedragModal
+          titel="Met maaltijdcheques"
+          subtitel={`Hooguit € ${(mcMaxCent / 100).toFixed(2)} op dit ticket`}
+          bevestigLabel="Bevestigen"
+          maximum={mcMaxCent / 100}
+          onBevestig={(b) => { patchBon(bon.id, { mcCent: Math.round(b * 100), ontvangen: '' }); setMcKlavier(false); }}
+          onSluit={() => setMcKlavier(false)}
         />
       )}
 
@@ -2053,8 +2096,8 @@ function NieuwArtikelModal({
 // Cijferklavier-pop-up voor een vrij bedrag (touchscreen-vriendelijk).
 // Cent-voor-cent: tik 1 2 5 0 -> € 12,50.
 function BedragModal({
-  titel, subtitel, bevestigLabel = 'Toevoegen', eenheid = '€', metAantal = false, onBevestig, onSluit,
-}: { titel: string; subtitel?: string; bevestigLabel?: string; eenheid?: '€' | 'kg' | '%' | 'stuks'; metAantal?: boolean; onBevestig: (waarde: number, aantal: number) => void; onSluit: () => void }) {
+  titel, subtitel, bevestigLabel = 'Toevoegen', eenheid = '€', metAantal = false, maximum, onBevestig, onSluit,
+}: { titel: string; subtitel?: string; bevestigLabel?: string; eenheid?: '€' | 'kg' | '%' | 'stuks'; metAantal?: boolean; maximum?: number; onBevestig: (waarde: number, aantal: number) => void; onSluit: () => void }) {
   const [cijfers, setCijfers] = useState('');
   const [aantal, setAantal] = useState(1);
   const isKg = eenheid === 'kg';
@@ -2063,6 +2106,7 @@ function BedragModal({
   const deler = isPct || isStuks ? 1 : isKg ? 1000 : 100; // %/stuks : heel getal · kg : gram · € : cent
   const ruw = Number(cijfers || '0') / deler;
   const waarde = isPct ? Math.min(ruw, 100) : ruw; // korting begrensd op 100%
+  const kan = waarde > 0 && (maximum == null || Math.round(waarde * 100) <= Math.round(maximum * 100));
   const weergave = isPct ? `${waarde} %` : isStuks ? `${waarde}` : isKg ? `${waarde.toFixed(3)} kg` : `€ ${waarde.toFixed(2)}`;
 
   function tik(d: string) {
@@ -2082,6 +2126,7 @@ function BedragModal({
         <div style={{ fontSize: 34, fontWeight: 800, textAlign: 'right', padding: '8px 12px', background: '#f3f4f6', borderRadius: 10, margin: subtitel ? '0 0 12px' : '10px 0 12px', fontVariantNumeric: 'tabular-nums' }}>
           {weergave}
         </div>
+        {waarde > 0 && !kan && <div role="alert" style={{ color: '#b91c1c', fontWeight: 600, margin: '-4px 0 12px' }}>Dat is te veel: hooguit € {maximum!.toFixed(2)}.</div>}
         {metAantal && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
             <span style={{ fontSize: 14, color: '#374151', fontWeight: 600 }}>Aantal</span>
@@ -2112,9 +2157,9 @@ function BedragModal({
         <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
           <button onClick={onSluit} style={{ flex: 1, padding: 14, borderRadius: 10, border: '1px solid #ccc', background: '#fff', cursor: 'pointer', fontSize: 16 }}>Annuleren</button>
           <button
-            onClick={() => waarde > 0 && onBevestig(isPct ? waarde : isStuks ? Math.round(waarde) : isKg ? Math.round(waarde * 1000) / 1000 : Math.round(waarde * 100) / 100, aantal)}
-            disabled={!(waarde > 0)}
-            style={{ flex: 2, padding: 14, borderRadius: 10, border: 'none', color: '#fff', fontWeight: 700, fontSize: 16, cursor: waarde > 0 ? 'pointer' : 'not-allowed', background: waarde > 0 ? '#16a34a' : '#9ca3af' }}
+            onClick={() => kan && onBevestig(isPct ? waarde : isStuks ? Math.round(waarde) : isKg ? Math.round(waarde * 1000) / 1000 : Math.round(waarde * 100) / 100, aantal)}
+            disabled={!kan}
+            style={{ flex: 2, padding: 14, borderRadius: 10, border: 'none', color: '#fff', fontWeight: 700, fontSize: 16, cursor: kan ? 'pointer' : 'not-allowed', background: kan ? '#16a34a' : '#9ca3af' }}
           >
             {bevestigLabel}
           </button>
@@ -2166,7 +2211,8 @@ function WeegModal({
   const [gewicht, setGewicht] = useState('');
   const kg = Number(gewicht.replace(',', '.'));
   const geldig = kg > 0 && !Number.isNaN(kg);
-  const prijs = geldig ? kg * Number(product.verkoopprijs) : 0;
+  // Hetzelfde bedrag als straks op het ticket (naar boven op 5 cent).
+  const prijs = geldig ? lijnCent({ prijs: Number(product.verkoopprijs), aantal: kg, kortingPct: 0, vast: false, weeg: true }) / 100 : 0;
   return (
     <div
       onClick={onSluit}
@@ -2281,7 +2327,7 @@ export function TicketWeergave({ ticket, onNieuw, nieuwLabel = 'Nieuwe verkoop',
       {ticket.offline && (
         <div style={{ background: '#fef3c7', border: '1px solid #f59e0b', color: '#92400e', borderRadius: 8, padding: '8px 12px', marginBottom: 10, fontSize: 13 }}>
           ⚠ Offline bewaard — wordt automatisch verstuurd zodra er weer verbinding is.
-          {ticket.cadeaubonVolgt && <div style={{ marginTop: 4, fontWeight: 700 }}>Cadeaubon: het nummer krijg je pas als de verbinding terug is. Zoek het dan op bij Cadeaubons (bovenaan de lijst).</div>}
+          {ticket.cadeaubonVolgt && <div style={{ marginTop: 4, fontWeight: 700 }}>Cadeaubon of tegoedbon: het nummer krijg je pas als de verbinding terug is. Zoek het dan op bij Cadeaubons (bovenaan de lijst).</div>}
         </div>
       )}
       <div className="ticket-print" style={{ border: '1px solid #ddd', borderRadius: 8, padding: 20, fontFamily: 'monospace' }}>

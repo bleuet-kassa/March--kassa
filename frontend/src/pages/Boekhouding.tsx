@@ -10,6 +10,7 @@ import {
   getMailStatus, mailRekening, mailOpenRekeningen,
   type Verkoopfactuur, type FactuurOverzicht, type FactuurInstellingen,
 } from '../api/client';
+import { betaalNaam } from '../betaalNaam';
 
 const euro = (n: number | string) => '€ ' + Number(n).toFixed(2);
 const datumNl = (s: string) => new Date(s.length === 10 ? s + 'T00:00:00' : s).toLocaleDateString('nl-BE');
@@ -17,7 +18,7 @@ const datumNl = (s: string) => new Date(s.length === 10 ? s + 'T00:00:00' : s).t
 // Onze BTW-tarieven en betaalwijzen die aan Scrada gekoppeld moeten worden.
 const TARIEVEN = ['0', '6', '12', '21'];
 const BETAALWIJZEN: [string, string][] = [
-  ['CASH', 'Cash'], ['BANCONTACT', 'Bancontact'], ['KAART', 'Kaart'], ['OVERSCHRIJVING', 'Overschrijving'],
+  ['CASH', 'Cash'], ['BANCONTACT', 'Bancontact'], ['KAART', 'Kaart'], ['MAALTIJDCHEQUE', 'Maaltijdcheques'], ['OVERSCHRIJVING', 'Overschrijving'],
   ['QR', 'QR-code'], ['CADEAUBON', 'Cadeaubon'], ['ONLINE', 'Online (webshop)'],
   ['OP_REKENING', 'Op rekening (maandfactuur)'], ['ONBEKEND', 'Op rekening (oudere afsluitingen)'],
 ];
@@ -184,6 +185,9 @@ export function Boekhouding() {
   async function laadKoppelingslijsten(journalID: string) {
     const [c, p] = await Promise.all([getScradaCategorieen(journalID), getScradaBetaalmethoden(journalID)]);
     setCats(c); setPms(p);
+    // Maaltijdcheques kwamen later bij: is er precies één methode met die naam, dan staat ze al gekozen.
+    const mc = p.filter((m) => m.maaltijdcheques);
+    if (mc.length === 1) setInst((i) => (i.pmMap.MAALTIJDCHEQUE ? i : { ...i, pmMap: { ...i.pmMap, MAALTIJDCHEQUE: mc[0].id } }));
   }
   async function laadDagboeken() {
     setBezig(true); setMelding('');
@@ -227,7 +231,12 @@ export function Boekhouding() {
   }
   async function toon(id: string) {
     setMelding('');
-    try { setPreview(await getScradaDagPreview(id)); }
+    try {
+      const p = await getScradaDagPreview(id);
+      setPreview(p);
+      // Een betaalmethode die hier nog niet gekend is: pas aangemaakt in Scrada, de kassa koppelde ze al.
+      if (inst.journalID && pms.length && p.boeking.paymentMethods?.some((m) => !pms.some((x) => x.id === m.paymentMethodID))) await laadKoppelingslijsten(inst.journalID);
+    }
     catch (e) { setMelding(e instanceof Error ? e.message : 'Voorbeeld mislukt'); }
   }
   async function verstuurDag(d: ScradaDag) {
@@ -257,7 +266,7 @@ export function Boekhouding() {
   const openDagen = dagen.filter((d) => d.inAanmerking && d.scradaStatus !== 'VERSTUURD');
   const koppelingKlaar = !!inst.journalID;
   const catNaam = (id: string) => cats.find((c) => c.id === id)?.naam ?? id;
-  const pmNaam = (id: string) => pms.find((p) => p.id === id)?.naam ?? id;
+  const pmNaam = (id: string) => pms.find((p) => p.id === id)?.naam ?? betaalNaam(id);
 
   return (
     <div style={{ maxWidth: 1000, display: 'flex', gap: 24, flexWrap: 'wrap' }}>
@@ -364,6 +373,9 @@ export function Boekhouding() {
                     </select>
                   </div>
                 ))}
+                {inst.betalingen && !inst.pmMap.MAALTIJDCHEQUE && (
+                  <div style={{ fontSize: 12, color: '#92400e', marginTop: 4 }}>Maaltijdcheques: maak in Scrada bij dit dagboek een betaalmethode met de naam Maaltijdcheques aan. De kassa koppelt ze dan vanzelf.</div>
+                )}
               </div>
             </div>
           )}

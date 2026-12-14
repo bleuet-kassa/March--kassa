@@ -142,7 +142,7 @@ function Betalingen({ b, neem, toonTicket }: { b: Bestelling; neem: (b: Bestelli
 
   function open(isTerug: boolean) {
     setTerug(isTerug); setBedrag((isTerug ? Math.max(-b.saldo, 0) : Math.max(b.saldo, 0)).toFixed(2).replace('.', ','));
-    setDatum(vandaag()); setInKassa(true); setSl(sleutel()); setInnen(null); setToon(true); actie.wis();
+    if (isTerug && wijze === 'MAALTIJDCHEQUE') setWijze('BANCONTACT'); setDatum(vandaag()); setInKassa(true); setSl(sleutel()); setInnen(null); setToon(true); actie.wis();
   }
   const bewaar = () => actie.doe(async (forceer) => {
     const n = leesGetal(bedrag);
@@ -194,7 +194,7 @@ function Betalingen({ b, neem, toonTicket }: { b: Bestelling; neem: (b: Bestelli
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
             <label style={lab}>{terug ? 'Terugbetaald bedrag' : 'Betaald bedrag'}<input inputMode="decimal" value={bedrag} onChange={(e) => setBedrag(e.target.value)} style={inp} /></label>
             <label style={lab}>Datum<input type="date" value={datum} max={vandaag()} onChange={(e) => setDatum(e.target.value)} style={inp} /></label>
-            <label style={lab}>Hoe<select value={wijze} onChange={(e) => setWijze(e.target.value)} style={inp}>{WIJZEN.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
+            <label style={lab}>Hoe<select value={wijze} onChange={(e) => setWijze(e.target.value)} style={inp}>{WIJZEN.filter(([k]) => !terug || k !== 'MAALTIJDCHEQUE').map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
           </div>
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '10px 0', fontSize: 15 }}><input type="checkbox" checked={inKassa} onChange={(e) => setInKassa(e.target.checked)} />Dit staat al in de kassa</label>
           <p style={{ ...stil, margin: '0 0 10px' }}>{inKassa ? 'Hiermee noteer je enkel een betaling die al met een kassaticket ingeslagen is. Er komt niets bij in de kassa.' : 'De betaling wordt genoteerd. Daarna sla je ze hier in met de knop Nu in de kassa inslaan.'}</p>

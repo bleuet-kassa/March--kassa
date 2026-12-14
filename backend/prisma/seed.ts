@@ -29,7 +29,8 @@ async function main() {
   for (let i = 0; i < afdelingen.length; i++) {
     await prisma.afdeling.upsert({
       where: { naam: afdelingen[i] },
-      create: { naam: afdelingen[i], volgorde: i + 1 },
+      // Geen voeding: telt niet mee voor maaltijdcheques.
+      create: { naam: afdelingen[i], volgorde: i + 1, maaltijdcheque: !/^(onderhoud|private hygi|lifestyle)/i.test(afdelingen[i]) },
       update: { volgorde: i + 1 },
     });
   }

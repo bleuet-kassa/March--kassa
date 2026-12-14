@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Ticket as KassaTicketData } from '../../api/client';
 import { TicketWeergave } from '../Kassa';
 import { feest, type Bestelling } from './api';
@@ -9,6 +9,12 @@ import { ActieMelding, btnGrijs, btnGroen, chip, euro, inp, lab, leesGetal, rij,
 const naam = (w: string) => WIJZEN.find(([k]) => k === w)?.[1] ?? w;
 const nl = (n: number) => n.toFixed(2).replace('.', ',');
 const cent = (n: number) => Math.round(n * 100);
+// Een deel (of alles) hiermee, de rest met een gewone betaalwijze.
+type Apart = 'CADEAUBON' | 'MAALTIJDCHEQUE';
+const APART: Record<Apart, { met: string; bedrag: string }> = {
+  CADEAUBON: { met: 'cadeaubon', bedrag: 'Bedrag van de cadeaubon' },
+  MAALTIJDCHEQUE: { met: 'maaltijdcheques', bedrag: 'Bedrag met maaltijdcheques' },
+};
 
 export function Innen({ b, betaling, meegeven = false, vast = false, klaar, sluit }: {
   b: Bestelling;
@@ -23,15 +29,21 @@ export function Innen({ b, betaling, meegeven = false, vast = false, klaar, slui
   const [deel, setDeel] = useState(false);
   const [tekst, setTekst] = useState('');
   const [wijze, setWijze] = useState(betaling?.wijze && wijzen.includes(betaling.wijze) ? betaling.wijze : wijzen[0]);
-  const [metBon, setMetBon] = useState(false);
-  const [bon, setBon] = useState('');
+  const genoteerd = !terug && (betaling?.wijze === 'CADEAUBON' || betaling?.wijze === 'MAALTIJDCHEQUE') ? betaling.wijze : null;
+  // Was het al zo genoteerd, dan telt het zelf mee in wat er al met maaltijdcheques betaald is.
+  const mcKan = b.mcRuimte + (genoteerd === 'MAALTIJDCHEQUE' ? heel : 0);
+  const [apart, setApart] = useState<Apart | null>(genoteerd);
+  const [apartTekst, setApartTekst] = useState(genoteerd ? nl(heel) : '');
   const [ontvangen, setOntvangen] = useState('');
   const [sl] = useState(sleutel); // één keer innen per paneel, ook bij een dubbele klik of een haperende verbinding
   const actie = useActie();
+  // Wijzigt er iets, dan geldt een open vraag ("Toch inslaan?") of fout niet meer.
+  const { wis } = actie;
+  useEffect(wis, [wis, deel, tekst, wijze, apart, apartTekst, ontvangen]);
 
   const bedrag = deel ? leesGetal(tekst) : heel;
-  const bonBedrag = metBon ? leesGetal(bon) : 0;
-  const rest = (cent(bedrag) - cent(bonBedrag || 0)) / 100;
+  const apartBedrag = apart ? leesGetal(apartTekst) : 0;
+  const rest = (cent(bedrag) - cent(apartBedrag || 0)) / 100;
   const kreeg = leesGetal(ontvangen);
   const cash = wijze === 'CASH' && !terug && rest > 0;
   const wissel = cash && ontvangen.trim() && Number.isFinite(kreeg) ? (cent(kreeg) - cent(rest)) / 100 : null;
@@ -39,10 +51,11 @@ export function Innen({ b, betaling, meegeven = false, vast = false, klaar, slui
   const inslaan = () => actie.doe(async (forceer) => {
     if (!Number.isFinite(bedrag) || bedrag === 0 || (!terug && bedrag < 0)) throw new Error('Geef een geldig bedrag in.');
     if (!betaling && !terug && cent(bedrag) > cent(b.saldo)) throw new Error(`Er staat maar ${euro(b.saldo)} open.`);
-    if (metBon && !(bonBedrag > 0)) throw new Error('Geef het bedrag van de cadeaubon in.');
-    if (rest < 0 && !terug) throw new Error(`De cadeaubon is meer dan ${euro(bedrag)}. Geef hooguit dat bedrag in.`);
+    if (apart && !(apartBedrag > 0)) throw new Error(`Geef het ${APART[apart].bedrag.toLowerCase()} in.`);
+    if (rest < 0 && !terug) throw new Error(`${APART[apart ?? 'CADEAUBON'].bedrag}: hooguit ${euro(bedrag)}.`);
+    if (apart === 'MAALTIJDCHEQUE' && !betaling && cent(apartBedrag) > cent(b.mcRuimte)) throw new Error(`Met maaltijdcheques kan hier hooguit ${euro(b.mcRuimte)}: enkel voeding telt mee.`);
     if (wissel !== null && wissel < 0) throw new Error(`Dat is ${euro(-wissel)} te weinig.`);
-    const betalingen = metBon ? [{ betaalwijze: 'CADEAUBON', bedrag: bonBedrag }, ...(rest > 0 ? [{ betaalwijze: wijze, bedrag: rest }] : [])] : [{ betaalwijze: wijze, bedrag }];
+    const betalingen = apart ? [{ betaalwijze: apart, bedrag: apartBedrag }, ...(rest > 0 ? [{ betaalwijze: wijze, bedrag: rest }] : [])] : [{ betaalwijze: wijze, bedrag }];
     const r = await feest.innen(b.id, { ...(betaling ? { betalingId: betaling.id } : { bedrag, saldo: b.saldo }), betalingen, sleutel: sl, meegeven, forceer });
     klaar(r.bestelling, wissel !== null ? { ...r.ticket, ontvangen: kreeg, teruggeven: wissel } : r.ticket);
   });
@@ -57,13 +70,14 @@ export function Innen({ b, betaling, meegeven = false, vast = false, klaar, slui
           {deel && <input inputMode="decimal" autoFocus value={tekst} onChange={(e) => setTekst(e.target.value)} placeholder="Bedrag" aria-label="Bedrag van het voorschot" style={{ ...inp, width: 120 }} />}
         </div>
       )}
-      {!terug && metBon && (
+      {apart && (
         <div style={{ ...rij, marginBottom: 10, alignItems: 'flex-end' }}>
-          <label style={lab}>Bedrag van de cadeaubon<input inputMode="decimal" autoFocus value={bon} onChange={(e) => setBon(e.target.value)} style={{ ...inp, width: 150 }} /></label>
-          {bonBedrag > 0 && rest > 0 && <span style={{ paddingBottom: 9 }}>Rest: <b>{euro(rest)}</b> met</span>}
+          <label style={lab}>{APART[apart].bedrag}<input inputMode="decimal" autoFocus={apart === 'CADEAUBON'} value={apartTekst} onChange={(e) => setApartTekst(e.target.value)} style={{ ...inp, width: 150 }} /></label>
+          {apartBedrag > 0 && rest > 0 && <span style={{ paddingBottom: 9 }}>Rest: <b>{euro(rest)}</b> met</span>}
         </div>
       )}
-      {(!metBon || rest > 0) && <div style={{ ...rij, gap: 6, marginBottom: 10 }}>{wijzen.map((w) => <button type="button" key={w} onClick={() => setWijze(w)} style={chip(wijze === w)}>{naam(w)}</button>)}</div>}
+      {apart === 'MAALTIJDCHEQUE' && !betaling && cent(b.mcRuimte) < cent(bedrag) && <p style={{ ...stil, margin: '0 0 10px' }}>Enkel voeding telt mee: hier hooguit {euro(b.mcRuimte)}.</p>}
+      {(!apart || rest > 0) && <div style={{ ...rij, gap: 6, marginBottom: 10 }}>{wijzen.map((w) => <button type="button" key={w} onClick={() => setWijze(w)} style={chip(wijze === w)}>{naam(w)}</button>)}</div>}
       {cash && (
         <div style={{ ...rij, marginBottom: 10, alignItems: 'flex-end' }}>
           <label style={lab}>Ontvangen (niet verplicht)<input inputMode="decimal" value={ontvangen} onChange={(e) => setOntvangen(e.target.value)} placeholder={nl(rest)} style={{ ...inp, width: 150 }} /></label>
@@ -73,10 +87,20 @@ export function Innen({ b, betaling, meegeven = false, vast = false, klaar, slui
       <ActieMelding actie={actie} />
       <div style={rij}>
         <button type="button" disabled={actie.bezig} onClick={() => void inslaan()} style={btnGroen}>{actie.bezig ? 'Bezig…' : terug ? 'Terugbetalen' : meegeven ? 'Innen en meegeven' : 'Innen'}</button>
-        {!terug && <button type="button" disabled={actie.bezig} onClick={() => { setMetBon(!metBon); setBon(''); }} style={btnGrijs}>{metBon ? 'Zonder cadeaubon' : 'Met cadeaubon'}</button>}
+        {!terug && (['CADEAUBON', 'MAALTIJDCHEQUE'] as const).filter((w) => w === 'CADEAUBON' || apart === w || mcKan > 0).map((w) => (
+          <button type="button" key={w} disabled={actie.bezig} style={btnGrijs}
+            onClick={() => {
+              const nieuw = apart === w ? null : w;
+              setApart(nieuw);
+              // Maaltijdcheques: meteen zoveel als kan. Het bedrag van een cadeaubon staat op de bon.
+              setApartTekst(nieuw === 'MAALTIJDCHEQUE' && bedrag > 0 ? nl(Math.min(bedrag, mcKan)) : '');
+            }}>
+            {apart === w ? 'Zonder' : 'Met'} {APART[w].met}
+          </button>
+        ))}
         <button type="button" disabled={actie.bezig} onClick={sluit} style={btnGrijs}>Sluiten</button>
       </div>
-      {metBon && <p style={{ ...stil, margin: '8px 0 0' }}>Duid de bon daarna aan als ingewisseld op het scherm Cadeaubons.</p>}
+      {apart === 'CADEAUBON' && <p style={{ ...stil, margin: '8px 0 0' }}>Duid de bon daarna aan als ingewisseld op het scherm Cadeaubons.</p>}
     </div>
   );
 }

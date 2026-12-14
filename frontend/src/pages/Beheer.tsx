@@ -197,6 +197,7 @@ export function ProductForm({
   const [catId, setCatId] = useState(product?.categorieId ?? '');
   const [levId, setLevId] = useState(product?.leverancierId ?? '');
   const [alcohol, setAlcohol] = useState(product?.isAlcohol ?? false);
+  const [cheques, setCheques] = useState(product?.maaltijdcheque == null ? '' : product.maaltijdcheque ? 'JA' : 'NEE');
   const [webshop, setWebshop] = useState(product?.webshopZichtbaar ?? false);
   // THT nodig bij ontvangst: enkel voor een nieuw artikel in dit formulier (volgens afdeling en
   // categorie, tot iemand het vinkje aanpast). Bij een bestaand artikel bewaart het voorraadblok het
@@ -260,6 +261,7 @@ export function ProductForm({
       inkoopprijs: inkoop.trim() ? num(inkoop) : null,
       factor: factorGetal, // leeg = geen factor (verkoopprijs met de hand)
       isAlcohol: alcohol,
+      maaltijdcheque: cheques ? cheques === 'JA' : null,
       eenheid,
       webshopZichtbaar: webshop,
       fotoUrl: foto || null,
@@ -451,6 +453,16 @@ export function ProductForm({
         <input type="checkbox" checked={alcohol} onChange={(e) => setAlcohol(e.target.checked)} />
         Alcohol (leeftijdscontrole aan de kassa)
       </label>
+      {!isStatiegeldSoort && (
+        <div style={{ margin: '0 0 12px' }}>
+          <label style={muted} htmlFor="cheques">Betalen met maaltijdcheques</label>
+          <select id="cheques" value={alcohol ? 'NEE' : cheques} disabled={alcohol} onChange={(e) => setCheques(e.target.value)} style={inp}>
+            <option value="">Vanzelf: voeding wel, andere artikels niet</option>
+            <option value="JA">Altijd</option>
+            <option value="NEE">{alcohol ? 'Nooit: alcohol telt niet mee' : 'Nooit'}</option>
+          </select>
+        </div>
+      )}
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '0 0 12px' }}>
         <input type="checkbox" checked={webshop} onChange={(e) => setWebshop(e.target.checked)} />
         Toon in de webshop (enkel zichtbaar zolang het product actief is)

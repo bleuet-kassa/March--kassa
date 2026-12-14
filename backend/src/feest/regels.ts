@@ -8,9 +8,9 @@ import { kassadag } from '../common/kassadag';
 export const STATUSSEN = ['NIEUW', 'BEVESTIGD', 'KLAAR', 'AFGEHAALD', 'GEANNULEERD'] as const;
 export const HERKOMSTEN = ['WINKEL', 'PAPIER', 'TELEFOON', 'MAIL', 'SMS', 'WHATSAPP'] as const;
 export const VIA = ['MAIL', 'MAILPROGRAMMA', 'WHATSAPP', 'SMS', 'PAPIER', 'TELEFOON'] as const;
-export const WIJZEN = ['CASH', 'BANCONTACT', 'KAART', 'QR', 'CADEAUBON', 'OVERSCHRIJVING', 'ANDERE'] as const;
+export const WIJZEN = ['CASH', 'BANCONTACT', 'KAART', 'QR', 'CADEAUBON', 'MAALTIJDCHEQUE', 'OVERSCHRIJVING', 'ANDERE'] as const;
 // Waarmee hier in de kassa ingeslagen kan worden; geld teruggeven kan enkel cash of met een overschrijving.
-export const KASSA_WIJZEN = ['BANCONTACT', 'CASH', 'KAART', 'QR', 'OVERSCHRIJVING', 'CADEAUBON'] as const;
+export const KASSA_WIJZEN = ['BANCONTACT', 'CASH', 'KAART', 'QR', 'OVERSCHRIJVING', 'CADEAUBON', 'MAALTIJDCHEQUE'] as const;
 export const TERUG_WIJZEN = ['CASH', 'OVERSCHRIJVING'] as const;
 export const CASH_LIMIET = 3000; // wettelijk: hooguit € 3.000 cash
 export const GROEPEN = ['GANG', 'BROOD', 'WIJN', 'ANDERE'] as const;

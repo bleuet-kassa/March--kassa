@@ -6,6 +6,8 @@ import { MailService } from '../mail/mail.service';
 import { SalesService } from '../sales/sales.service';
 import { isAdminRol } from '../common/rechten';
 import { kassadag } from '../common/kassadag';
+import { betaalNaam } from '../common/betaalnaam';
+import { mcReden } from '../common/maaltijdcheque';
 import { maakBevestiging, type FeestExtra, type Voorstel } from './bevestiging';
 import { btwCent, nogTeBoeken, perTarief, verdeelOverBtw, type KassaLijn } from './innen';
 import {
@@ -291,7 +293,31 @@ export class FeestService {
   async lijst() {
     const rijen = await this.prisma.feestbestelling.findMany({ include: VOL, orderBy: { volgnummer: 'asc' } });
     const tickets = await this.ticketsVan(rijen.flatMap((b) => b.betalingen.map((p) => p.verkoopId)));
-    return rijen.map((b) => this.naarBuiten(b, tickets));
+    const buiten = rijen.map((b) => this.naarBuiten(b, tickets));
+    const ruimte = await this.mcRuimte(buiten);
+    return buiten.map((b) => ({ ...b, mcRuimte: (ruimte.get(b.id) ?? 0) / 100 }));
+  }
+
+  // Hoeveel cent er nog met maaltijdcheques kan: de voeding op de bestelling, min wat er al mee
+  // betaald is. Met een kassaticket telt wat daar in de kassa staat (hoogstens het deel van deze
+  // bestelling, er kan nog iets anders op staan), zonder ticket telt wat er genoteerd is.
+  private async mcRuimte(rijen: ReturnType<FeestService['naarBuiten']>[], db: Tx | PrismaService = this.prisma): Promise<Map<string, number>> {
+    const uniek = (x: (string | null)[]) => [...new Set(x.filter((y): y is string => !!y))];
+    const producten = await db.product.findMany({
+      where: { id: { in: uniek(rijen.flatMap((r) => r.lijnen.map((l) => l.productId))) } },
+      select: { id: true, isStatiegeld: true, isAlcohol: true, interneCode: true, maaltijdcheque: true, btwTarief: { select: { percentage: true } }, afdeling: true, categorie: { select: { afdeling: true } } },
+    });
+    const telt = new Set(producten.filter((p) => mcReden(p, p.afdeling ?? p.categorie?.afdeling) === null).map((p) => p.id));
+    const delen = await db.betaling.findMany({ where: { betaalwijze: 'MAALTIJDCHEQUE', verkoopId: { in: uniek(rijen.flatMap((r) => r.betalingen.map((p) => p.verkoopId))) }, verkoop: { geannuleerd: false } }, select: { verkoopId: true, bedrag: true } });
+    return new Map(rijen.map((r) => {
+      const voeding = r.lijnen.filter((l) => l.productId && telt.has(l.productId)).reduce((s, l) => s + cent(l.totaal), 0);
+      const geldig = r.betalingen.filter((p) => !p.probleem);
+      const perTicket = new Map<string, number>();
+      for (const p of geldig) if (p.verkoopId) perTicket.set(p.verkoopId, (perTicket.get(p.verkoopId) ?? 0) + cent(p.bedrag));
+      const al = geldig.filter((p) => !p.verkoopId && p.wijze === 'MAALTIJDCHEQUE').reduce((s, p) => s + cent(p.bedrag), 0)
+        + delen.reduce((s, d) => s + Math.max(0, Math.min(cent(Number(d.bedrag)), perTicket.get(d.verkoopId) ?? 0)), 0);
+      return [r.id, r.status === 'GEANNULEERD' ? 0 : Math.max(0, voeding - al)];
+    }));
   }
 
   private async vol(id: string): Promise<Vol> {
@@ -303,7 +329,8 @@ export class FeestService {
   async een(id: string) {
     const b = await this.vol(id);
     const [tickets, logboek] = await Promise.all([this.ticketsVan(b.betalingen.map((p) => p.verkoopId)), this.prisma.feestlog.findMany({ where: { bestellingId: b.id }, orderBy: { moment: 'desc' }, take: 100 })]);
-    return { ...this.naarBuiten(b, tickets), logboek: logboek.map((l) => ({ moment: l.moment, door: l.door, tekst: l.tekst })) };
+    const buiten = this.naarBuiten(b, tickets);
+    return { ...buiten, mcRuimte: ((await this.mcRuimte([buiten])).get(b.id) ?? 0) / 100, logboek: logboek.map((l) => ({ moment: l.moment, door: l.door, tekst: l.tekst })) };
   }
 
   private leesInvoer(input: any) {
@@ -484,6 +511,12 @@ export class FeestService {
       }
 
       const betalingen = this.leesWijzen(input, bedrag);
+      // Maaltijdcheques dienen enkel voor voeding. Een betaling die al genoteerd stond, is al gebeurd.
+      const metCheques = betalingen.filter((p) => p.betaalwijze === 'MAALTIJDCHEQUE').reduce((s, p) => s + p.cent, 0);
+      if (metCheques > 0 && !noteerde) {
+        const kan = (await this.mcRuimte([nu], tx)).get(b.id) ?? 0;
+        if (metCheques > kan) throw new BadRequestException(kan > 0 ? `Met maaltijdcheques kan hier nog hooguit ${euro(kan / 100)}: enkel voeding telt mee.` : 'Hier kan niets (meer) met maaltijdcheques betaald worden: enkel voeding telt mee.');
+      }
       const { lijnen, afrekening } = await this.kassaLijnen(tx, b, nu, telt.filter((p) => p.inKassa), tickets, bedrag);
       // Alles wat eerst nagekeken moet worden in één vraag: na "toch doen" komt er niets meer achter.
       if (input?.forceer !== true) {
@@ -519,7 +552,7 @@ export class FeestService {
       const wijze = String(betalingen[0].betaalwijze);
       if (noteerde) await tx.feestbetaling.update({ where: { id: noteerde.id }, data: { verkoopId: v.id, inKassa: true, wijze } });
       else await tx.feestbetaling.create({ data: { bestellingId: b.id, sleutel, bedrag: new Prisma.Decimal(bedrag / 100), datum: vandaag(), wijze, inKassa: true, verkoopId: v.id, door: wie.naam } });
-      await this.schrijf(tx, b.id, wie, `${bedrag < 0 ? 'Terugbetaald' : afrekening ? 'Afgerekend' : 'Voorschot'} in de kassa: ${euro(Math.abs(bedrag) / 100)} (${betalingen.map((p) => String(p.betaalwijze).toLowerCase()).join(' en ')})`);
+      await this.schrijf(tx, b.id, wie, `${bedrag < 0 ? 'Terugbetaald' : afrekening ? 'Afgerekend' : 'Voorschot'} in de kassa: ${euro(Math.abs(bedrag) / 100)} (${betalingen.map((p) => betaalNaam(p.betaalwijze).toLowerCase()).join(' en ')})`);
       if (input?.meegeven === true && !['GEANNULEERD', 'AFGEHAALD'].includes(b.status)) {
         await tx.feestbestelling.update({ where: { id: b.id }, data: { status: 'AFGEHAALD', afgehaaldOp: new Date(), versie: { increment: 1 }, gewijzigdDoor: wie.naam } });
         await this.schrijf(tx, b.id, wie, 'Afgehaald');

@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ConflictException }
 import { Prisma, Eenheid } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { genereerBarcode } from '../common/barcode';
+import { mcReden } from '../common/maaltijdcheque';
 import { leesFactor, prijsUitFactor } from '../common/prijsfactor';
 import { thtStandaard } from '../common/tht';
 
@@ -24,6 +25,8 @@ export type ProductInput = {
   leverancierId?: string | null;
   statiegeldProductId?: string | null; // de statiegeldsoort die bij dit artikel hoort
   thtNodig?: boolean; // THT verplicht bij ontvangst (niet meegestuurd = ongewijzigd / standaard aan)
+  // Met maaltijdcheques te betalen: altijd, nooit of (leeg) vanzelf. Niet meegestuurd = ongewijzigd.
+  maaltijdcheque?: boolean | null;
   // Vaste prijsfactor (niet meegestuurd = ongewijzigd; leeg = geen). Met factor en aankoopprijs
   // rekent de server de verkoopprijs zelf uit: aankoop × factor, naar boven op 5 cent.
   factor?: number | string | null;
@@ -46,7 +49,14 @@ function verkoopMetFactor(input: ProductInput, factor: number | null) {
 export class ProductsService {
   constructor(private prisma: PrismaService) {}
 
-  findAll(zoek?: string) {
+  // mcReden: waarom het artikel niet met maaltijdcheques betaald kan worden (null = het kan wel).
+  async findAll(zoek?: string) {
+    const [producten, afdelingen] = await Promise.all([this.lijst(zoek), this.prisma.afdeling.findMany({ select: { id: true, naam: true, maaltijdcheque: true } })]);
+    const perId = new Map(afdelingen.map((a) => [a.id, a]));
+    return producten.map((p) => ({ ...p, mcReden: mcReden(p, p.afdeling ?? perId.get(p.categorie?.afdelingId ?? '')) }));
+  }
+
+  private lijst(zoek?: string) {
     return this.prisma.product.findMany({
       where: {
         actief: true,
@@ -109,12 +119,12 @@ export class ProductsService {
   async findByBarcode(barcode: string) {
     const product = await this.prisma.product.findUnique({
       where: { barcode },
-      include: { btwTarief: true },
+      include: { btwTarief: true, afdeling: true, categorie: { include: { afdeling: true } } },
     });
     if (!product || !product.actief) {
       throw new NotFoundException(`Geen product met barcode ${barcode}`);
     }
-    return product;
+    return { ...product, mcReden: mcReden(product, product.afdeling ?? product.categorie?.afdeling) };
   }
 
   // Genereert een vrije in-store EAN-13 (volgt op de hoogste bestaande 20-code).
@@ -175,6 +185,7 @@ export class ProductsService {
         leverancierId: input.leverancierId || null,
         statiegeldProductId: input.statiegeldProductId || null,
         thtNodig,
+        maaltijdcheque: typeof input.maaltijdcheque === 'boolean' ? input.maaltijdcheque : null,
       },
       include: { btwTarief: true, afdeling: true, categorie: true, leverancier: true },
     });
@@ -272,6 +283,7 @@ export class ProductsService {
         // Een statiegeldsoort kan zelf geen statiegeld dragen; niet meegestuurd = ongewijzigd.
         ...(input.statiegeldProductId !== undefined ? { statiegeldProductId: input.statiegeldProductId && input.statiegeldProductId !== id ? input.statiegeldProductId : null } : {}),
         ...(typeof input.thtNodig === 'boolean' ? { thtNodig: input.thtNodig } : {}),
+        ...(input.maaltijdcheque !== undefined ? { maaltijdcheque: typeof input.maaltijdcheque === 'boolean' ? input.maaltijdcheque : null } : {}),
       },
       include: { btwTarief: true, afdeling: true, categorie: true, leverancier: true },
     });

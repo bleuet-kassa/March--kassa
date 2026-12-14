@@ -1,30 +1,15 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import {
   getVerkopen, getTicket, annuleerVerkoop, wijzigVerkoopBetaalwijze, verwijderVerkoop,
-  type VerkoopKort, type Ticket, type Betaalwijze,
+  type VerkoopKort, type Ticket,
 } from '../api/client';
+import { betaalNaam } from '../betaalNaam';
 import { useVerwijderSneltoets } from '../verwijderSneltoets';
 import { TicketWeergave } from './Kassa';
+import { Betaald, BetaalwijzeKeuze, delenTekst, echteWijze, type Deel } from './kassa/BetaalwijzeKeuze';
 
 const euro = (n: number) => '€ ' + n.toFixed(2);
 const vandaag = () => new Date().toISOString().slice(0, 10);
-
-// Nette naam van een betaalwijze.
-function betaalNaam(b?: string | null): string {
-  switch (b) {
-    case 'CASH': return 'Cash';
-    case 'BANCONTACT': return 'Bancontact';
-    case 'KAART': return 'Kaart';
-    case 'OVERSCHRIJVING': return 'Overschrijving';
-    case 'QR': return 'QR-code';
-    case 'EIGEN_REKENING': return 'Eigen rekening';
-    case 'ONLINE': return 'Online';
-    case 'CADEAUBON': return 'Cadeaubon';
-    default: return b ?? '-';
-  }
-}
-// Betaalwijzen die je aan de kassa kan kiezen (voor het wijzigen).
-const BETAALWIJZEN: Betaalwijze[] = ['CASH', 'BANCONTACT', 'KAART', 'OVERSCHRIJVING', 'QR', 'CADEAUBON', 'EIGEN_REKENING'];
 
 // Terugvinden van eerdere verkopen: ticket herafdrukken, en (voor beheerders)
 // een verkoop annuleren of de betaalwijze corrigeren.
@@ -76,17 +61,18 @@ export function Verkopen() {
     finally { setBezig(false); }
   }
 
-  async function zetBetaalwijze(v: VerkoopKort, bw: Betaalwijze) {
-    if (bw === v.betaalwijze) { setBetaalRij(null); return; }
+  async function zetBetaalwijze(v: VerkoopKort, delen: Deel[]) {
+    const nu = v.betalingen ?? [];
+    if (delen.length === 1 && nu.length < 2 && delen[0].betaalwijze === echteWijze(v)) { setBetaalRij(null); return; }
     const waarschuwing = v.afgesloten ? '\n\n⚠ Deze verkoop zit in een AFGESLOTEN dagafsluiting (reeds geregistreerd).' : '';
     if (!window.confirm(
-      `Betaalwijze wijzigen naar "${betaalNaam(bw)}".${waarschuwing}\n\n` +
+      `Betaalwijze wijzigen naar "${delenTekst(delen)}".${waarschuwing}\n\n` +
       'Heb je deze wijziging ook in Scrada doorgevoerd? Klik OK om te bevestigen.',
     )) { setBetaalRij(null); return; }
     const wachtwoord = window.prompt('Beheerderswachtwoord om de wijziging te bevestigen:');
     if (!wachtwoord) { setBetaalRij(null); return; }
     setBezig(true); setFout('');
-    try { await wijzigVerkoopBetaalwijze(v.id, bw, wachtwoord); setBetaalRij(null); await laad(); }
+    try { await wijzigVerkoopBetaalwijze(v.id, delen[0].betaalwijze, wachtwoord, delen.length > 1 ? delen : undefined); setBetaalRij(null); await laad(); }
     catch (e) { setFout(e instanceof Error ? e.message : 'Wijzigen mislukt'); }
     finally { setBezig(false); }
   }
@@ -135,13 +121,9 @@ export function Verkopen() {
               <td style={{ padding: 6 }}>{v.kanaal === 'WEBSHOP' ? 'Webshop' : 'Kassa'}</td>
               <td style={{ padding: 6 }}>
                 {betaalRij === v.id ? (
-                  <select autoFocus value={v.betaalwijze ?? ''} disabled={bezig}
-                    onChange={(e) => zetBetaalwijze(v, e.target.value as Betaalwijze)}
-                    onBlur={() => setBetaalRij(null)} style={{ ...inp, padding: 4 }}>
-                    {BETAALWIJZEN.map((b) => <option key={b} value={b}>{betaalNaam(b)}</option>)}
-                  </select>
+                  <BetaalwijzeKeuze v={v} bezig={bezig} kies={(delen) => zetBetaalwijze(v, delen)} />
                 ) : (
-                  <span style={{ textDecoration: v.geannuleerd ? 'line-through' : 'none' }}>{v.opRekening ? 'Op rekening' : betaalNaam(v.betaalwijze)}</span>
+                  <span style={{ textDecoration: v.geannuleerd ? 'line-through' : 'none' }}><Betaald v={v} /></span>
                 )}
                 {/* Factuur/rekening-status: verschijnt meteen en wordt bijgewerkt zodra de (bundel)factuur bestaat of betaald is. */}
                 {(v.opRekening || v.factuur || v.factuurGewenst) && !v.geannuleerd && (() => {
@@ -161,7 +143,7 @@ export function Verkopen() {
               </td>
               <td style={{ padding: 6 }}>{v.verkoper ?? '-'}</td>
               <td style={{ padding: 6, textAlign: 'right' }}>{v.aantalLijnen}</td>
-              <td style={{ padding: 6, textAlign: 'right', fontWeight: 600, textDecoration: v.geannuleerd ? 'line-through' : 'none' }}>{euro(v.totaal)}</td>
+              <td style={{ padding: 6, textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap', textDecoration: v.geannuleerd ? 'line-through' : 'none' }}>{euro(v.totaal)}</td>
               <td style={{ padding: 6, textAlign: 'right', whiteSpace: 'nowrap' }}>
                 <button onClick={() => herafdruk(v.id)} style={btnBlauw}>Herafdrukken</button>
                 {!v.geannuleerd && v.kanaal !== 'WEBSHOP' && (

@@ -17,7 +17,8 @@ const CASH_LIMIET = 3000;
 // Eén verkoopregel zoals de kassa ze aanlevert: enkel wat + hoeveel.
 // De server bepaalt zelf prijs en BTW (nooit vertrouwen op de client). prijs = de stukprijs die
 // de kassa toonde: verschilt die van de prijs nu, dan wordt er niet afgerekend (409
-// PRIJS_GEWIJZIGD) en ziet de kassier eerst de nieuwe prijs. Nooit gebruikt om aan te rekenen.
+// PRIJS_GEWIJZIGD) en ziet de kassier eerst de nieuwe prijs. Ze wordt enkel zelf aangerekend bij een
+// verkoop uit de offline-wachtrij: die is al betaald aan de prijs van toen.
 export type AfrekenLijn = { productId: string; aantal: number; kortingPct?: number; bedrag?: number; prijs?: number };
 
 export type AfrekenInput = {
@@ -40,6 +41,9 @@ export type AfrekenInput = {
   rekeningLidId?: string;
   // offline-buffer: unieke sleutel; bestaat de verkoop al, dan geven we die terug
   idempotencyKey?: string;
+  // Komt uit de wachtrij van de kassa: al betaald terwijl de server niet bereikbaar was. Dan telt de
+  // stukprijs die toen op het scherm stond (`prijs`), ook als die intussen gewijzigd is.
+  offline?: boolean;
   // Factuur gewenst (klant met BTW-nummer): bestaand "op rekening"-bedrijf, bestaande
   // klant, of een nieuwe klant. De factuur zelf wordt later aangemaakt (per ticket).
   factuur?: { bedrijfId?: string; klantId?: string; klant?: { naam: string; btwNummer?: string; email?: string; adres?: string; telefoon?: string } };
@@ -76,9 +80,6 @@ export class SalesService {
     const { lijnen, betaalwijze, betalingen, ontvangen, gebruikerId, kortingReden, kanaal, klantId, leverwijze, status, rekeningBedrijfId, rekeningLidId, idempotencyKey, factuur } = input;
     // Verkoopbrede korting (geldt op elke lijn, bovenop een eventuele lijnkorting).
     const verkoopKorting = Math.min(Math.max(Number(input.verkoopKortingPct) || 0, 0), 100);
-    if (betalingen && betalingen.length > 2) {
-      throw new BadRequestException('Maximaal 2 betaalwijzen per verkoop.');
-    }
 
     if (!lijnen?.length) {
       throw new BadRequestException('Geen verkoopregels.');
@@ -146,7 +147,8 @@ export class SalesService {
       const vrij = product.vrijePrijs && Number(l.bedrag) > 0;
       const isKg = product.eenheid === 'KG';
       const aanKassa = (kanaal ?? 'KASSA') === 'KASSA';
-      const vast = intern.vastePrijzen?.get(product.id);
+      const betaald = input.offline === true && aanKassa && !vrij && !isCadeaubon && Number(l.prijs) >= 0 ? Number(l.prijs) : undefined;
+      const vast = intern.vastePrijzen?.get(product.id) ?? betaald;
       let stukCent = vast != null ? naarCent(vast) : vrij ? naarCent(Number(l.bedrag)) : naarCent(Number(product.verkoopprijs));
       // Afronding naar boven aan de kassa (geen extra bedrag; niet in de webshop):
       //  - cadeaubon: op hele euro (nooit centen)
@@ -208,13 +210,9 @@ export class SalesService {
     // teveel). Anders: één betaling met het volledige totaal op de gekozen betaalwijze.
     let betaalLijnen: { betaalwijze: Betaalwijze; bedrag: number }[] = [];
     if (betalingen && betalingen.length) {
-      const som = betalingen.reduce((s, b) => s + Number(b.bedrag), 0);
-      if (Math.abs(som - totaal) > 0.01) {
-        throw new BadRequestException(`De betalingen (€ ${som.toFixed(2)}) komen niet overeen met het te betalen totaal (€ ${totaal.toFixed(2)}).`);
-      }
-      betaalLijnen = betalingen.map((b) => ({ betaalwijze: b.betaalwijze, bedrag: Math.round(Number(b.bedrag) * 100) / 100 }));
+      betaalLijnen = this.leesBetalingen(betalingen, totaal);
     } else if (betaalwijze) {
-      betaalLijnen = [{ betaalwijze, bedrag: totaal }];
+      betaalLijnen = this.leesBetalingen([{ betaalwijze, bedrag: totaal }], totaal);
     }
     // Hoofdbetaalwijze (voor weergave/terugvalwaarde): de eerste betaling.
     const hoofdBetaalwijze = betaalLijnen[0]?.betaalwijze ?? betaalwijze ?? null;
@@ -424,7 +422,7 @@ export class SalesService {
     const rows = await this.prisma.verkoop.findMany({
       where,
       include: {
-        gebruiker: true, _count: { select: { lijnen: true } },
+        gebruiker: true, betalingen: { select: { betaalwijze: true, bedrag: true } }, _count: { select: { lijnen: true } },
         klant: { select: { naam: true, btwNummer: true } }, rekeningBedrijf: { select: { naam: true } }, rekeningLid: { select: { naam: true } },
         factuur: { select: { id: true, nummer: true, bron: true, betaalstatus: true, betaalwijze: true, betaaldBedrag: true, totaalIncl: true, scradaStatus: true } },
       },
@@ -440,6 +438,7 @@ export class SalesService {
         datum: v.datum,
         totaal: Number(v.totaal),
         betaalwijze: v.betaalwijze,
+        betalingen: v.betalingen.map((b) => ({ betaalwijze: b.betaalwijze, bedrag: Number(b.bedrag) })),
         kanaal: v.kanaal,
         leverwijze: v.leverwijze,
         verkoper: v.gebruiker?.naam ?? null,
@@ -512,20 +511,54 @@ export class SalesService {
     throw new ForbiddenException('Beheerderswachtwoord ontbreekt of is onjuist.');
   }
 
-  // Wijzigt de betaalwijze van een bestaande verkoop (bv. verkeerd aangeduid).
-  // Vereist het beheerderswachtwoord (bevestiging + autorisatie); mag ook voor
-  // reeds afgesloten verkopen — de beheerder past het dan ook in Scrada aan.
-  async wijzigBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string) {
-    if (!Object.values(Betaalwijze).includes(betaalwijze)) {
-      throw new BadRequestException('Ongeldige betaalwijze.');
+  // De deelbetalingen nakijken: hoogstens twee, samen exact het totaal. Een deel mag negatief zijn
+  // (een teveel dat anders terugbetaald wordt), maar maaltijdcheques geef je nooit terug.
+  private leesBetalingen(delen: { betaalwijze: Betaalwijze; bedrag: number }[], totaal: number) {
+    if (delen.length > 2) throw new BadRequestException('Maximaal 2 betaalwijzen per verkoop.');
+    if (delen.some((b) => !Object.values(Betaalwijze).includes(b?.betaalwijze))) throw new BadRequestException('Ongeldige betaalwijze.');
+    const som = delen.reduce((s, b) => s + Number(b.bedrag), 0);
+    if (!(Math.abs(som - totaal) <= 0.01)) {
+      throw new BadRequestException(`De betalingen (€ ${som.toFixed(2)}) komen niet overeen met het te betalen totaal (€ ${totaal.toFixed(2)}).`);
     }
+    if (delen.some((b) => b.betaalwijze === 'MAALTIJDCHEQUE' && Number(b.bedrag) < 0)) throw new BadRequestException('Met maaltijdcheques kan je niet terugbetalen.');
+    return delen.map((b) => ({ betaalwijze: b.betaalwijze, bedrag: Math.round(Number(b.bedrag) * 100) / 100 }));
+  }
+
+  // Wijzigt de betaalwijze van een bestaande verkoop (bv. verkeerd aangeduid), eventueel in twee
+  // delen (bv. een stuk met maaltijdcheques). Vereist het beheerderswachtwoord (bevestiging +
+  // autorisatie); mag ook voor reeds afgesloten verkopen — de beheerder past het dan ook in Scrada aan.
+  async wijzigBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string, delen?: { betaalwijze: Betaalwijze; bedrag: number }[]) {
     await this.beheerderCheck(wachtwoord);
-    const verkoop = await this.prisma.verkoop.findUnique({ where: { id } });
+    const verkoop = await this.prisma.verkoop.findUnique({ where: { id }, include: { betalingen: true, factuur: { select: { betaaldBedrag: true } } } });
     if (!verkoop) throw new NotFoundException('Verkoop niet gevonden.');
-    const bij = await this.prisma.verkoop.update({
-      where: { id },
-      data: { betaalwijze },
-      include: { lijnen: { include: { product: true } }, gebruiker: true, betalingen: true },
+    const totaal = Number(verkoop.totaal);
+    const betalingen = this.leesBetalingen(Array.isArray(delen) && delen.length ? delen : [{ betaalwijze, bedrag: totaal }], totaal);
+    // Op rekening, en al gefactureerd of in een afgesloten dag: dat geld komt binnen via Open rekeningen.
+    // Hier wijzigen zou het bedrag overal laten verdwijnen, of twee keer laten tellen.
+    const opRekening = verkoop.kanaal === 'KASSA' && !verkoop.betaalwijze && !!(verkoop.rekeningBedrijfId || verkoop.klantId);
+    if (opRekening && (verkoop.afgesloten || verkoop.gefactureerd || verkoop.factuurId)) {
+      throw new BadRequestException('Deze aankoop staat op rekening en is al gefactureerd of in een afgesloten dag geteld. Een particulier betaalt via Open rekeningen, een bedrijf betaalt zijn factuur met een overschrijving.');
+    }
+    // Die betaling telt al mee op haar eigen dag: het ticket ook nog op betaald zetten, telt het geld dubbel.
+    if (Number(verkoop.factuur?.betaaldBedrag ?? 0) !== 0) {
+      throw new BadRequestException('Op de rekening van dit ticket is al betaald via Open rekeningen. De betaalwijze van het ticket blijft dus zoals ze is.');
+    }
+    // Bij een terugbetaling als tegoedbon hoort een bon in het register: die verandert hier niet mee.
+    const tegoedCent = (d: { betaalwijze: Betaalwijze; bedrag: number | Prisma.Decimal }[]) =>
+      d.reduce((s, b) => s + (b.betaalwijze === 'CADEAUBON' ? Math.min(0, Math.round(Number(b.bedrag) * 100)) : 0), 0);
+    const was = verkoop.betalingen.length ? verkoop.betalingen : verkoop.betaalwijze ? [{ betaalwijze: verkoop.betaalwijze, bedrag: totaal }] : [];
+    if (tegoedCent(was) !== tegoedCent(betalingen)) {
+      throw new BadRequestException('Bij een terugbetaling als tegoedbon hoort een bon in het register. Annuleer deze verkoop en geef ze opnieuw in, dan klopt dat register ook.');
+    }
+    // De bedragen per betaalwijze gaan mee: daarmee rekent de dagafsluiting. De factuur van dit ticket volgt.
+    const bij = await this.prisma.$transaction(async (tx) => {
+      const v = await tx.verkoop.update({
+        where: { id },
+        data: { betaalwijze: betalingen[0].betaalwijze, betalingen: { deleteMany: {}, create: betalingen.map((b) => ({ betaalwijze: b.betaalwijze, bedrag: new Prisma.Decimal(b.bedrag) })) } },
+        include: { lijnen: { include: { product: true } }, gebruiker: true, betalingen: true },
+      });
+      await this.facturen.werkTicketfactuurBij(id, tx);
+      return v;
     });
     return this.metTicket(bij);
   }

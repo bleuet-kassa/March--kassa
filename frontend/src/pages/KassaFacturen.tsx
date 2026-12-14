@@ -4,7 +4,7 @@ import { heeftRecht } from '../rechten';
 
 const euro = (n: number) => '€ ' + n.toFixed(2).replace('.', ',');
 const datumNl = (d: string) => new Date(d).toLocaleDateString('nl-BE', { timeZone: 'Europe/Brussels' });
-const BETAALWIJZE: Record<string, string> = { CASH: 'cash', BANCONTACT: 'Bancontact', KAART: 'kaart', QR: 'QR', CADEAUBON: 'cadeaubon', ONLINE: 'online', OVERSCHRIJVING: 'overschrijving' };
+const BETAALWIJZE: Record<string, string> = { CASH: 'cash', BANCONTACT: 'Bancontact', KAART: 'kaart', QR: 'QR', CADEAUBON: 'cadeaubon', MAALTIJDCHEQUE: 'maaltijdcheques', ONLINE: 'online', OVERSCHRIJVING: 'overschrijving' };
 const betaalwijzeNl = (s: string | null) => (s ? s.split('+').map((w) => BETAALWIJZE[w] ?? w.toLowerCase()).join(' + ') : '');
 
 // Waarom een factuur hier niet verstuurd mag worden (null = gewoon versturen).
