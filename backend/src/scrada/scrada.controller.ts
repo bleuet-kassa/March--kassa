@@ -3,6 +3,8 @@ import { ScradaService } from './scrada.service';
 import { ScradaDagboekService, type DagboekInstellingen } from './scrada.dagboek.service';
 import { Recht } from '../auth/auth.guard';
 
+// Alles van Scrada (omzet bekijken én versturen): enkel met de toegang "boekhouding".
+@Recht('boekhouding')
 @Controller('scrada')
 export class ScradaController {
   constructor(private readonly scrada: ScradaService, private readonly dagboek: ScradaDagboekService) {}

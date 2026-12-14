@@ -71,7 +71,7 @@ export function PublicSite() {
           </a>
           <nav className="main" aria-label="Hoofdmenu">
             <a href="#uren">Openingsuren</a>
-            <a href="#partners">Onze partners</a>
+            {partners.length > 0 && <a href="#partners">Onze partners</a>}
             <a href="#contact">Contact</a>
           </nav>
           <Link className="btn btn-primary" to="/webshop">Webshop</Link>
@@ -212,31 +212,32 @@ export function PublicSite() {
           </div>
         </section>
 
-        <section id="partners">
-          <div className="wrap">
-            <div className="sec-head reveal">
-              <span className="eyebrow">Samen met</span>
-              <h2>Onze partners</h2>
-              <p>Lokale telers, ambachtelijke producenten en onze eigen wijnimport. Hun logo's komen hier.</p>
+        {/* Enkel als er partners ingevuld zijn (Website → Partners): geen lege voorbeeldvakjes online. */}
+        {partners.length > 0 && (
+          <section id="partners">
+            <div className="wrap">
+              <div className="sec-head reveal">
+                <span className="eyebrow">Samen met</span>
+                <h2>Onze partners</h2>
+                <p>Lokale telers, ambachtelijke producenten en onze eigen wijnimport.</p>
+              </div>
+              <div className="partners reveal">
+                {partners.map((p) => {
+                  const inhoud = p.logoUrl ? <img className="plogo-img" src={p.logoUrl} alt={p.naam} /> : <span>{p.naam}</span>;
+                  return p.website
+                    ? <a key={p.id} className="plogo" href={p.website} target="_blank" rel="noreferrer">{inhoud}</a>
+                    : <div key={p.id} className="plogo">{inhoud}</div>;
+                })}
+              </div>
             </div>
-            <div className="partners reveal">
-              {partners.length > 0
-                ? partners.map((p) => {
-                    const inhoud = p.logoUrl ? <img className="plogo-img" src={p.logoUrl} alt={p.naam} /> : <span>{p.naam}</span>;
-                    return p.website
-                      ? <a key={p.id} className="plogo" href={p.website} target="_blank" rel="noreferrer">{inhoud}</a>
-                      : <div key={p.id} className="plogo">{inhoud}</div>;
-                  })
-                : <><div className="plogo">Partner 1</div><div className="plogo">Partner 2</div><div className="plogo">Partner 3</div><div className="plogo">Partner 4</div><div className="plogo">Partner 5</div></>}
-            </div>
-          </div>
-        </section>
+          </section>
+        )}
       </main>
 
       <SiteVoet inhoud={inhoud} nav={
         <nav className="foot-nav" aria-label="Voettekst">
           <a href="#uren">Openingsuren</a>
-          <a href="#partners">Onze partners</a>
+          {partners.length > 0 && <a href="#partners">Onze partners</a>}
           <a href="#contact">Contact</a>
           <Link to="/webshop">Webshop</Link>
         </nav>

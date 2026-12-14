@@ -76,6 +76,13 @@ export class ProductsController {
     return this.products.setWebshop(id, body.zichtbaar);
   }
 
+  // PATCH /producten/:id/barcode { barcode, vervang? }  -> aan de kassa een onbekende streepjescode
+  // aan een bestaand artikel koppelen (alle medewerkers, zoals een nieuw artikel aanmaken)
+  @Patch(':id/barcode')
+  zetBarcode(@Param('id') id: string, @Body() body: { barcode: string; vervang?: boolean }) {
+    return this.products.zetBarcode(id, body?.barcode, body?.vervang);
+  }
+
   // PATCH /producten/:id/allergenen  -> allergenen snel invullen vanuit het assortiment
   @Patch(':id/allergenen')
   setAllergenen(@Param('id') id: string, @Body() body: { allergenen: string | null }) {

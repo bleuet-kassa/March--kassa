@@ -11,7 +11,8 @@ import {
   createProduct,
   vraagDagafsluitingAan,
   getOpenAfsluitAanvraag,
-  getFactuurKlanten, zetKlantGegevens, maakStatiegeldSoort,
+  getFactuurKlanten, zetKlantGegevens, maakStatiegeldSoort, zetProductBarcode,
+  type ApiFout,
   type FactuurKlant,
   type AfsluitAanvraag,
   type Betaalwijze,
@@ -145,6 +146,9 @@ type Bon = {
   factuurVoornaam?: string;   // nieuwe klant op rekening: voornaam (verplicht)
   factuurAchternaam?: string; // achternaam (verplicht)
   factuurTelefoon?: string;   // telefoon (verplicht bij op rekening)
+  // Prijzen van dit ticket werden aangepast (nieuwe prijs, bv. na een ingelezen factuur): blijft
+  // bij dit ticket staan tot het afgerekend, gesloten of weggeklikt is.
+  prijsMelding?: string;
 };
 function maakBon(): Bon {
   return { id: genKey(), verkoperId: '', lijnen: [], betaalwijze: 'BANCONTACT', ontvangen: '', gekozenRegelingId: '', handkorting: 0, opRekening: false, rekeningBedrijfId: '', rekeningLidId: '', retourModus: false, gesplitst: false, split1Bw: 'CADEAUBON', split1Bedrag: '', split2Bw: 'BANCONTACT', split2Bedrag: '', factuur: false, factuurBedrijfId: '', factuurNaam: '', factuurBtw: '', factuurEmail: '', factuurAdres: '', factuurKlantId: '', rekeningNieuw: false, factuurVoornaam: '', factuurAchternaam: '', factuurTelefoon: '' };
@@ -181,6 +185,8 @@ export function Kassa() {
   const [metaCategorieen, setMetaCategorieen] = useState<Categorie[]>([]);
   // null = dicht; anders de (eventueel al ingevulde) start-barcode.
   const [nieuwArtikel, setNieuwArtikel] = useState<string | null>(null);
+  const [koppelCode, setKoppelCode] = useState<string | null>(null); // onbekende code koppelen aan een bestaand artikel
+  const [koppelScan, setKoppelScan] = useState(false); // er werd gescand terwijl het koppelvenster openstond
   // Cijferklavier voor het cash-ontvangen bedrag (touchscreen).
   const [ontvangstKlavier, setOntvangstKlavier] = useState(false);
   const [splitKlavier, setSplitKlavier] = useState<1 | 2 | null>(null); // welk split-bedrag met het cijferklavier
@@ -292,7 +298,9 @@ export function Kassa() {
   // via de "Vernieuwen"-knop, zodat het touchscreen zonder F5 kan verversen.
   async function laadData() {
     await ververCache();
-    setProducten(getCachedProducten());
+    const lijst = getCachedProducten();
+    setProducten(lijst);
+    pasPrijzenToe(lijst);
     getMeta().then((m) => { setAfdelingen(m.afdelingen); setBtwTarieven(m.btwTarieven); setMetaCategorieen(m.categorieen); }).catch(() => {});
     // Kortingsregelingen enkel voor beheerders (endpoint is admin-only).
     if (isAdmin) getKortingsregelingen().then((r) => setRegelingen(Array.isArray(r) ? r : [])).catch(() => {});
@@ -302,6 +310,63 @@ export function Kassa() {
     getFactuurKlanten().then((k) => setFactuurKlanten(Array.isArray(k) ? k : [])).catch(() => {});
   }
   useEffect(() => { laadData(); }, []);
+
+  // Nieuwe prijzen (bv. na een ingelezen factuur) op de open tickets zetten, zodat het scherm toont
+  // wat de server zal aanrekenen (die rekent altijd met de prijs van dat moment). Vrije bedragen en
+  // cadeaubonnen blijven zoals ingetikt.
+  const bonnenRef = useRef(bonnen);
+  bonnenRef.current = bonnen;
+  function pasPrijzenToe(lijst: ProductVol[]) {
+    const perId = new Map(lijst.map((p) => [p.id, p]));
+    const nieuwePrijs = (l: Lijn) => {
+      if (l.vrijBedrag || l.cadeaubon) return null;
+      const p = perId.get(l.productId);
+      if (!p) return null;
+      const prijs = p.eenheid === 'KG' || p.isStatiegeld ? Number(p.verkoopprijs) : rond5(Number(p.verkoopprijs));
+      return Math.abs(prijs - l.prijs) < 0.0001 ? null : prijs;
+    };
+    const euroKort = (n: number) => `€ ${n.toFixed(2).replace('.', ',')}`;
+    // De melding per ticket: wat er op dát ticket veranderde.
+    const meldingVan = (b: Bon) => {
+      const regels = [...new Set(b.lijnen.flatMap((l) => {
+        const prijs = nieuwePrijs(l);
+        return prijs == null ? [] : [`${l.naam} ${euroKort(l.prijs)} → ${euroKort(prijs)}`];
+      }))];
+      return regels.length ? `Prijs aangepast: ${regels.slice(0, 3).join(' · ')}${regels.length > 3 ? ` en nog ${regels.length - 3}` : ''}` : null;
+    };
+    if (!bonnenRef.current.some((b) => meldingVan(b) != null)) return;
+    setBonnen((bs) => bs.map((b) => {
+      const melding = meldingVan(b);
+      if (melding == null) return b;
+      return { ...b, prijsMelding: melding, lijnen: b.lijnen.map((l) => { const prijs = nieuwePrijs(l); return prijs == null ? l : { ...l, prijs }; }) };
+    }));
+    piep(); // niet ongemerkt: het totaal veranderde
+  }
+  // De productcache opnieuw lezen (na een verversing) en nieuwe prijzen op de open tickets zetten.
+  function neemCache() {
+    const lijst = getCachedProducten();
+    setProducten(lijst);
+    pasPrijzenToe(lijst);
+  }
+  // Nieuwe prijzen komen vanzelf binnen: om de 2 minuten, als de kassa weer in beeld komt, en
+  // meteen als een ander tabblad op deze pc de artikels ververste (bv. na een ingelezen factuur).
+  useEffect(() => {
+    let actief = true;
+    const neem = () => { const lijst = getCachedProducten(); setProducten(lijst); pasPrijzenToe(lijst); };
+    const ververs = async () => { await ververCache(); if (actief) neem(); };
+    const t = window.setInterval(() => { void ververs(); }, 120_000);
+    const zichtbaar = () => { if (document.visibilityState === 'visible') void ververs(); };
+    const opslag = (e: StorageEvent) => { if (e.key === 'kassa.producten.cache' && actief) neem(); };
+    document.addEventListener('visibilitychange', zichtbaar);
+    window.addEventListener('storage', opslag);
+    return () => {
+      actief = false;
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', zichtbaar);
+      window.removeEventListener('storage', opslag);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Een kortingsgroep die intussen verwijderd werd (na Vernieuwen): niet stil laten wegvallen van
   // een open ticket, maar melden dat die korting er niet meer op staat.
   useEffect(() => {
@@ -416,7 +481,7 @@ export function Kassa() {
           key: genKey(),
           productId: p.id,
           naam: p.naam,
-          prijs: weeg || p.isStatiegeld ? Number(p.verkoopprijs) : rond5(Number(p.verkoopprijs)), // stuk: stukprijs op 5 cent; weeg: prijs/kg ongewijzigd (lijntotaal wordt afgerond); statiegeld: exact
+          prijs: weeg || p.eenheid === 'KG' || p.isStatiegeld ? Number(p.verkoopprijs) : rond5(Number(p.verkoopprijs)), // stuk: stukprijs op 5 cent; weegartikel: prijs/kg ongewijzigd (lijntotaal wordt afgerond, zoals de server); statiegeld: exact
           btwPercentage: Number(p.btwTarief.percentage),
           isAlcohol: p.isAlcohol,
           aantal,
@@ -475,7 +540,7 @@ export function Kassa() {
     try {
       await maakStatiegeldSoort(nieuweSoort.naam.trim(), bedrag);
       await ververCache();
-      setProducten(getCachedProducten());
+      neemCache();
       setNieuweSoort({ naam: '', bedrag: '' }); setFout('');
     } catch (e) { setFout(e instanceof Error ? e.message : 'Statiegeldsoort aanmaken mislukt'); }
   }
@@ -490,9 +555,22 @@ export function Kassa() {
   // meteen vindt) en desgewenst op het ticket zetten.
   async function artikelAangemaakt(p: ProductVol, opTicket: boolean) {
     await ververCache();
-    setProducten(getCachedProducten());
+    neemCache();
     if (opTicket) voegToe(p, 1);
     setNieuwArtikel(null);
+  }
+
+  // Een onbekende streepjescode gekoppeld aan een bestaand artikel: cache verversen (zodat de
+  // volgende scan het meteen vindt) en het artikel op het ticket zetten, want er werd gescand om
+  // het te verkopen.
+  async function codeGekoppeld(p: ProductVol) {
+    setKoppelCode(null); setKoppelScan(false);
+    await ververCache();
+    const lijst = getCachedProducten();
+    setProducten(lijst);
+    pasPrijzenToe(lijst);
+    kiesProduct(lijst.find((x) => x.id === p.id) ?? p);
+    inputRef.current?.focus();
   }
 
   // Verwerkt één gescande/ingetikte code (barcode of weeg-etiket).
@@ -571,13 +649,16 @@ export function Kassa() {
   }
   // Staat er een venster open (ticket, weegvenster, klavier, nieuw artikel...)? Dan geen getypte
   // tekst naar het scanvak erachter sturen.
-  const vensterOpen = !!ticket || startscherm || !!weegProduct || !!vrijProduct || nieuwArtikel !== null || leeggoedOpen
+  const vensterOpen = !!ticket || startscherm || !!weegProduct || !!vrijProduct || nieuwArtikel !== null || koppelCode !== null || leeggoedOpen
     || ontvangstKlavier || splitKlavier !== null || kortingKlavier || kortingLijn !== null || aantalLijn !== null || !!bonPopup;
   // Steeds de nieuwste scanCode (met het actieve ticket) voor de globale opvang. Snel getypte
   // letters zonder Enter die geen gekende barcode zijn, gaan naar het zoekvak in plaats van
   // "Onbekende barcode". Met Enter (zoals een scanner) blijft het een scan: een onbekende
   // alfanumerieke barcode geeft dan nog altijd de pop-up om het artikel aan te maken.
   scanRef.current = (code: string, viaEnter = false) => {
+    // Tijdens het koppelen van een streepjescode: geen scans verwerken (een tweede scan van
+    // hetzelfde product zou anders tegelijk met de koppeling lopen).
+    if (koppelCode !== null) { piep(); setKoppelScan(true); return; }
     if (!viaEnter && /\D/.test(code.trim()) && !isCode(code, producten)) {
       if (vensterOpen) return;
       setOnbekendeBarcode(null); // er wordt op naam gezocht: de pop-up van een vorige scan mag weg
@@ -593,7 +674,7 @@ export function Kassa() {
       const e = await getWeegEtiket(p.id, kg);
       drukEtiketAf({ naam: e.naam, weegNummer: e.weegNummer, eenheidsprijs: e.eenheidsprijs, gewicht: e.gewicht, prijs: e.prijs, barcode: e.barcode });
       // Vernieuw de cache zodat het nieuwe weegnummer lokaal bekend is (voor scannen).
-      ververCache().then(() => setProducten(getCachedProducten()));
+      ververCache().then(() => neemCache());
       sluitWeeg();
     } catch (err) {
       setFout(err instanceof Error ? err.message : 'Etiket afdrukken mislukt');
@@ -874,8 +955,16 @@ export function Kassa() {
       rekeningLidId: bon.opRekening && bon.rekeningBedrijfId ? bon.rekeningLidId : undefined,
       idempotencyKey: key,
     };
+    // Online: met de prijs die de kassa toont. Is die intussen gewijzigd (bv. een ingelezen factuur
+    // op een andere pc), dan weigert de server en tonen we eerst de nieuwe prijs, in plaats van
+    // stil een ander bedrag aan te rekenen. Een verkoop in de offline-wachtrij gaat zonder (die
+    // mag nooit geweigerd worden: de wachtrij laat een geweigerde verkoop vallen).
+    const metPrijs = {
+      ...payload,
+      lijnen: payload.lijnen.map((x, i) => ({ ...x, prijs: lijnen[i].vrijBedrag || lijnen[i].cadeaubon ? undefined : lijnen[i].prijs })),
+    };
     try {
-      const t = await afrekenen(payload);
+      const t = await afrekenen(metPrijs);
       setTicket(t);
       const verkocht = (t.cadeaubonnen ?? []).filter((b) => !b.geannuleerd);
       if (verkocht.length) setBonPopup(verkocht);
@@ -886,6 +975,11 @@ export function Kassa() {
         enqueue({ idempotencyKey: key, payload, tijd: Date.now() });
         setTicket(lokaalTicket(key));
         sluitVerkochtBon(gesloten);
+      } else if ((e as ApiFout).code === 'PRIJS_GEWIJZIGD') {
+        // Nieuwe prijzen ophalen en op het ticket zetten (met piep en melding bij dit ticket); de
+        // kassier kijkt het totaal na en rekent opnieuw af.
+        await laadData();
+        setFout(`${(e as ApiFout).message} Kijk het totaal na en reken opnieuw af.`);
       } else {
         setFout(e instanceof Error ? e.message : 'Afrekenen mislukt');
       }
@@ -952,6 +1046,7 @@ export function Kassa() {
             <div key={b.id} onClick={() => setActiefId(b.id)} style={ticketTab(actief)}>
               <span style={{ fontWeight: 600 }}>{naam ?? `Ticket ${i + 1}`}</span>
               <span style={{ fontSize: 12, color: actief ? '#c7d2fe' : '#6b7280' }}>{b.lijnen.length} art.</span>
+              {b.prijsMelding && <span title={b.prijsMelding} style={{ fontSize: 12, fontWeight: 700, color: actief ? '#fde68a' : '#b45309' }}>prijs gewijzigd</span>}
               {bonnen.length > 1 && (
                 <span onClick={(e) => { e.stopPropagation(); sluitBon(b.id); }} title="Ticket sluiten"
                   style={{ color: actief ? '#fecaca' : '#b91c1c', cursor: 'pointer', fontWeight: 700 }}>×</span>
@@ -1045,6 +1140,12 @@ export function Kassa() {
         </div>
         {geenTreffer && <p style={{ color: '#b45309', margin: '6px 0 0' }}>Geen artikel gevonden voor "{barcode.trim()}".</p>}
         {fout && <p style={{ color: 'crimson' }}>{fout}</p>}
+        {bon.prijsMelding && (
+          <p style={{ color: '#1e40af', background: '#eff6ff', borderRadius: 8, padding: '6px 10px', display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+            <span style={{ flex: 1 }}>{bon.prijsMelding}</span>
+            <button onClick={() => patchBon(bon.id, { prijsMelding: undefined })} aria-label="Melding sluiten" style={{ border: 'none', background: 'none', cursor: 'pointer', fontSize: 16, color: '#1e40af' }}>×</button>
+          </p>
+        )}
 
         {/* Volgorde: cadeaubon -> diversen -> leeggoed -> nieuw artikel. Diversen (per btw-voet) is er
             enkel voor beheerders (2026-12-13); voor de anderen gaat alles via een eigen artikel. */}
@@ -1679,8 +1780,15 @@ export function Kassa() {
               {onbekendeBarcode}
             </div>
             <p style={{ color: '#6b7280', fontSize: 13, margin: '12px 0 16px' }}>
-              Voeg het artikel meteen toe (de barcode staat dan al ingevuld).
+              Staat het artikel al in de kassa (bv. ingelezen van een factuur)? Koppel de code dan aan dat artikel.
+              Anders voeg je het meteen toe (de barcode staat dan al ingevuld).
             </p>
+            <button
+              onClick={() => { const c = onbekendeBarcode; setOnbekendeBarcode(null); setKoppelCode(c); }}
+              style={{ width: '100%', padding: 12, fontSize: 15, fontWeight: 600, borderRadius: 10, border: '1px solid #2563eb', cursor: 'pointer', color: '#1e40af', background: '#eff6ff', marginBottom: 8 }}
+            >
+              Koppel aan bestaand artikel
+            </button>
             <div style={{ display: 'flex', gap: 8 }}>
               <button
                 onClick={() => setOnbekendeBarcode(null)}
@@ -1700,6 +1808,16 @@ export function Kassa() {
         </div>
       )}
 
+      {koppelCode !== null && (
+        <KoppelBarcodeModal
+          code={koppelCode}
+          producten={producten}
+          scanGenegeerd={koppelScan}
+          onGekoppeld={codeGekoppeld}
+          onSluit={() => { setKoppelCode(null); setKoppelScan(false); inputRef.current?.focus(); }}
+        />
+      )}
+
       {nieuwArtikel !== null && (
         <NieuwArtikelModal
           initBarcode={nieuwArtikel}
@@ -1710,6 +1828,95 @@ export function Kassa() {
           onSluit={() => setNieuwArtikel(null)}
         />
       )}
+    </div>
+  );
+}
+
+// Een onbekende streepjescode aan een bestaand artikel koppelen (bv. een artikel dat bij het inlezen
+// van een factuur een eigen winkelcode kreeg): zoeken op naam, kiezen, bevestigen. Heeft het artikel
+// al een echte streepjescode, dan eerst vragen of die vervangen mag worden.
+function KoppelBarcodeModal({ code, producten, scanGenegeerd, onGekoppeld, onSluit }: {
+  code: string;
+  producten: ProductVol[];
+  scanGenegeerd: boolean;
+  onGekoppeld: (p: ProductVol) => void;
+  onSluit: () => void;
+}) {
+  // Geen weegartikels: die worden gewogen (of via een weegetiket gescand); een vaste streepjescode
+  // zou bij elke scan 1 kg aanrekenen.
+  const kandidaten = useMemo(() => producten.filter((p) => p.actief !== false && !p.vrijePrijs && !p.isStatiegeld && p.eenheid !== 'KG'), [producten]);
+  const index = useMemo(() => maakZoekIndex(kandidaten), [kandidaten]);
+  const [tekst, setTekst] = useState('');
+  const [gekozen, setGekozen] = useState<ProductVol | null>(null);
+  const [vervangen, setVervangen] = useState(false);
+  const [bezig, setBezig] = useState(false);
+  const [fout, setFout] = useState('');
+  const res = useMemo(() => zoekOpNaam(index, tekst), [index, tekst]);
+  const euroKort = (n: number | string) => `€ ${Number(n).toFixed(2).replace('.', ',')}`;
+
+  async function koppel(vervang: boolean) {
+    if (!gekozen || bezig) return;
+    setBezig(true); setFout('');
+    try {
+      onGekoppeld(await zetProductBarcode(gekozen.id, code, vervang));
+    } catch (e) {
+      const f = e as ApiFout;
+      if (f.code === 'BARCODE_VERVANGEN') setVervangen(true);
+      else setFout(f.message || 'Koppelen mislukt');
+    } finally {
+      setBezig(false);
+    }
+  }
+  function kies(p: ProductVol) { setGekozen(p); setVervangen(false); setFout(''); }
+
+  const knop: CSSProperties = { flex: 1, padding: 12, fontSize: 15, borderRadius: 10, cursor: 'pointer' };
+  return (
+    <div onClick={() => { if (!bezig) onSluit(); }} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 12 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: 14, padding: 22, width: 460, maxWidth: '96vw', maxHeight: '90vh', overflowY: 'auto' }}>
+        <h3 style={{ margin: '0 0 6px' }}>Streepjescode koppelen</h3>
+        <div style={{ fontFamily: 'monospace', fontSize: 16, fontWeight: 700, background: '#f3f4f6', borderRadius: 8, padding: '8px 10px', wordBreak: 'break-all' }}>{code}</div>
+        {scanGenegeerd && (
+          <p style={{ color: '#b45309', background: '#fef3c7', borderRadius: 8, padding: '6px 10px', fontSize: 13, margin: '8px 0 0' }}>
+            Er werd intussen een product gescand: dat staat níet op het ticket. Werk eerst de koppeling af en scan het daarna opnieuw.
+          </p>
+        )}
+        {!gekozen ? (
+          <>
+            <p style={{ color: '#6b7280', fontSize: 13, margin: '10px 0 6px' }}>Zoek het artikel op naam:</p>
+            <input value={tekst} onChange={(e) => setTekst(e.target.value)} autoFocus placeholder="bv. cola zero"
+              onKeyDown={(e) => { if (e.key === 'Enter' && res.enige) kies(res.enige); if (e.key === 'Escape') onSluit(); }}
+              style={{ width: '100%', padding: 10, fontSize: 15, boxSizing: 'border-box', border: '1px solid #cbd5e1', borderRadius: 8 }} />
+            <div style={{ marginTop: 6 }}>
+              {zoektOpNaam(tekst) && res.treffers.length === 0 && <div style={{ padding: 8, fontSize: 13, color: '#6b7280' }}>Niets gevonden</div>}
+              {res.treffers.slice(0, 8).map((p) => (
+                <button key={p.id} onClick={() => kies(p)}
+                  style={{ display: 'flex', justifyContent: 'space-between', gap: 10, width: '100%', padding: '9px 10px', border: 'none', borderBottom: '1px solid #f1f5f9', background: '#fff', cursor: 'pointer', textAlign: 'left', fontSize: 14 }}>
+                  <span>{p.naam}{p.barcode ? <span style={{ color: '#9ca3af', fontSize: 12 }}> · {p.barcode}</span> : null}</span>
+                  <span style={{ color: '#6b7280', whiteSpace: 'nowrap' }}>{euroKort(p.verkoopprijs)}</span>
+                </button>
+              ))}
+            </div>
+            <button onClick={onSluit} style={{ ...knop, width: '100%', marginTop: 12, border: '1px solid #cbd5e1', background: '#fff' }}>Annuleren</button>
+          </>
+        ) : (
+          <>
+            <p style={{ margin: '12px 0', fontSize: 15 }}>
+              {vervangen
+                ? <>"{gekozen.naam}" heeft al streepjescode <b>{gekozen.barcode}</b>. Vervangen door <b>{code}</b>?</>
+                : <>Streepjescode koppelen aan <b>{gekozen.naam}</b> ({euroKort(gekozen.verkoopprijs)})? Daarna herkent de kassa het product bij elke scan.</>}
+            </p>
+            {fout && <p style={{ color: 'crimson', fontSize: 13 }}>{fout}</p>}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button onClick={() => { setGekozen(null); setVervangen(false); }} disabled={bezig} style={{ ...knop, border: '1px solid #cbd5e1', background: '#fff' }}>Terug</button>
+              {/* Geen autofocus: de Enter van een scanner zou anders deze knop indrukken. */}
+              <button onClick={() => void koppel(vervangen)} disabled={bezig}
+                style={{ ...knop, flex: 2, border: 'none', color: '#fff', fontWeight: 700, background: vervangen ? '#ea580c' : '#16a34a' }}>
+                {bezig ? 'Bezig…' : vervangen ? 'Vervangen en op het ticket' : 'Koppelen en op het ticket'}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

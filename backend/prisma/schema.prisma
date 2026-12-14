@@ -961,10 +961,12 @@ model FactuurKoppeling {
   productId      String?
   nietVoorWinkel Boolean  @default(false)
   perVerpakking  Int      @default(1) // stuks (of kg) per verpakking zoals gefactureerd, bv. tray van 24
+  artikelnummer  String?  // artikelnummer van de leverancier: herkent de lijn ook als de omschrijving wijzigt
   updatedAt      DateTime @default(now()) @updatedAt
 
   @@unique([leverancierId, omschrijving])
   @@index([omschrijving])
+  @@index([leverancierId, artikelnummer])
 }
 
 // Categorieën (ploegen) van het personeel, zelf te beheren: bv. Winkel, Keuken restaurant, Zaal

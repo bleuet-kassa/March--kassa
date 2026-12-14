@@ -13,7 +13,8 @@ export type Product = {
 
 export type Betaalwijze = 'CASH' | 'BANCONTACT' | 'KAART' | 'OVERSCHRIJVING' | 'QR' | 'EIGEN_REKENING' | 'CADEAUBON';
 
-export type AfrekenLijn = { productId: string; aantal: number; kortingPct?: number; bedrag?: number };
+// prijs = de stukprijs die de kassa toonde: intussen gewijzigd -> 409 PRIJS_GEWIJZIGD (niets afgerekend).
+export type AfrekenLijn = { productId: string; aantal: number; kortingPct?: number; bedrag?: number; prijs?: number };
 
 // "Diversen"/vrij-bedrag-knoppen voor de kassa (Diversen 6%/12%, Cadeaubon).
 export type SpeciaalProduct = { id: string; naam: string; interneCode: string | null; btwTarief: BtwTarief; vrijePrijs: boolean };
@@ -163,8 +164,13 @@ export async function afrekenen(input: {
     body: JSON.stringify(input),
   });
   if (!res.ok) {
+    // Met de code van de server (bv. PRIJS_GEWIJZIGD): de kassa reageert daar zelf op. Blijft een
+    // gewone Error (geen TypeError), dus de offline-wachtrij ziet het als serverfout zoals voorheen.
     const body = await res.json().catch(() => null);
-    throw new Error(body?.message ?? 'Afrekenen mislukt');
+    const fout: ApiFout = new Error(body?.message ?? 'Afrekenen mislukt');
+    if (typeof body?.code === 'string') fout.code = body.code;
+    fout.status = res.status;
+    throw fout;
   }
   return res.json();
 }
@@ -381,7 +387,7 @@ export type Dagrapport = {
 export type AfsluitingKort = { id: string; volgnummer: number | null; tot: string; boekdatum?: string | null; totaal: string; aantalVerkopen: number };
 
 export async function getDagoverzicht(): Promise<Dagrapport> {
-  return (await fetch(`${BASE}/dagafsluiting/overzicht`)).json();
+  return jsonOrThrow(await fetch(`${BASE}/dagafsluiting/overzicht`));
 }
 export async function dagAfsluiten(gebruikerId?: string): Promise<Dagrapport> {
   return jsonOrThrow(
@@ -392,14 +398,26 @@ export async function dagAfsluiten(gebruikerId?: string): Promise<Dagrapport> {
     }),
   );
 }
-export async function getAfsluitingen(): Promise<AfsluitingKort[]> {
-  return (await fetch(`${BASE}/dagafsluiting`)).json();
+export async function getAfsluitingen(maand?: string): Promise<AfsluitingKort[]> {
+  return jsonOrThrow(await fetch(`${BASE}/dagafsluiting${maand ? `?maand=${encodeURIComponent(maand)}` : ''}`));
+}
+// De maanden met afsluitingen (nieuwste eerst), met het aantal dagen en het maandtotaal.
+export type AfsluitingMaand = { maand: string; aantal: number; totaal: number };
+export async function getAfsluitingMaanden(): Promise<AfsluitingMaand[]> {
+  return jsonOrThrow(await fetch(`${BASE}/dagafsluiting/maanden`));
 }
 export async function getDagRapport(id: string): Promise<Dagrapport> {
-  return (await fetch(`${BASE}/dagafsluiting/${id}`)).json();
+  return jsonOrThrow(await fetch(`${BASE}/dagafsluiting/${id}`));
 }
-export function dagafsluitingCsvUrl(id: string): string {
-  return `${BASE}/dagafsluiting/${id}/csv`;
+// CSV van één afsluiting: ophalen mét het token (een gewone link geeft dat niet mee) en bewaren. Met
+// het UTF-8-merkteken vooraan, zodat Excel de accenten juist toont.
+export async function downloadDagafsluitingCsv(id: string, dag: string): Promise<void> {
+  const res = await fetch(`${BASE}/dagafsluiting/${id}/csv`);
+  if (!res.ok) { const body = await res.json().catch(() => null); throw new Error(body?.message ?? 'CSV ophalen mislukt'); }
+  const url = URL.createObjectURL(new Blob(['\uFEFF', await res.blob()], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `dagontvangsten-${dag}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 export async function updateOnderneming(input: { naam?: string; btwNummer?: string; adres?: string }) {
   return jsonOrThrow(
@@ -701,6 +719,14 @@ export async function setProductWebshop(id: string, zichtbaar: boolean): Promise
   );
 }
 
+// Aan de kassa: een onbekende streepjescode aan een bestaand artikel koppelen. Heeft het artikel al
+// een echte code, dan 409 BARCODE_VERVANGEN (opnieuw met vervang: true).
+export async function zetProductBarcode(id: string, barcode: string, vervang = false): Promise<ProductVol> {
+  return jsonOrThrow(await fetch(`${BASE}/producten/${encodeURIComponent(id)}/barcode`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ barcode, vervang }),
+  }));
+}
+
 export async function setProductAllergenen(id: string, allergenen: string): Promise<ProductVol> {
   return jsonOrThrow(
     await fetch(`${BASE}/producten/${id}/allergenen`, {
@@ -946,12 +972,16 @@ export type FactuurRegel = {
   eenheidsprijs: number; // aankoopprijs zoals gefactureerd (per stuk, of per tray/doos), zonder btw
   perVerpakking?: number; // stuks per tray/doos als dat op de factuur staat
   btwPercentage?: number;
+  ean?: string; // streepjescode van het product, als die op het document staat
+  artikelnummer?: string; // artikelnummer van de leverancier
 };
 // Een ingelezen regel, met wat de kassa er al van weet.
 export type InleesRegel = FactuurRegel & {
-  // keuze van een vorige factuur; zelfdeLeverancier false = bij een andere leverancier (enkel een voorstel)
-  koppeling: { productId: string | null; nietVoorWinkel: boolean; perVerpakking: number; zelfdeLeverancier: boolean } | null;
+  // keuze van een vorige factuur; zelfdeLeverancier false = bij een andere leverancier (enkel een voorstel);
+  // viaNummer = enkel herkend op het artikelnummer (andere omschrijving): ook een voorstel
+  koppeling: { productId: string | null; nietVoorWinkel: boolean; perVerpakking: number; zelfdeLeverancier: boolean; viaNummer?: boolean } | null;
   voorstellen: { productId: string; score: number }[]; // artikels met een gelijkaardige naam, beste eerst
+  opBarcode?: string | null; // het artikel met de streepjescode van het document
 };
 export type InleesResultaat = {
   bron: 'ai' | 'lokaal';
@@ -973,10 +1003,17 @@ export type VerwerkRegel = {
   inkoopprijs: string; // zoals gefactureerd (per tray), zonder btw
   perVerpakking: string; // stuks per tray/doos (1 = per stuk): de server rekent om naar stuks
   tht: string | null;
-  // enkel voor een nieuw artikel:
+  artikelnummer?: string | null; // van de leverancier (wordt onthouden)
+  // bestaand artikel: kassaFactor = vanaf nu deze factor; kassaPrijs = deze kassaprijs (enkel nu);
+  // niets = de marge behouden. verwachtVerkoop = de getoonde nieuwe kassaprijs (server kijkt na).
+  kassaFactor?: string | null;
+  kassaPrijs?: string | null;
+  verwachtVerkoop?: number | null;
+  // nieuw artikel:
   naam?: string;
   verkoopprijs?: string | null;
   factor?: string | null;
+  barcode?: string | null; // streepjescode van het product; leeg = eigen winkelcode
   btwTariefId?: string;
   afdelingId?: string | null;
   isAlcohol?: boolean;
@@ -993,7 +1030,10 @@ export type VerwerkInput = {
   prijsBevestigd?: boolean; // fors hogere aankoopprijzen zijn nagekeken
   regels: VerwerkRegel[];
 };
-export type Prijswijziging = { naam: string; oudeInkoop: number | null; inkoopprijs: number; oudeVerkoop: number; verkoopprijs: number };
+export type Prijswijziging = {
+  naam: string; oudeInkoop: number | null; inkoopprijs: number; oudeVerkoop: number; verkoopprijs: number;
+  factor?: number | null; bron?: 'FACTOR' | 'MARGE' | 'INGEGEVEN' | 'GEEN'; factorBewaard?: number | null;
+};
 export type VerwerkResultaat = { alVerwerkt: boolean; nieuw: number; bijgeboekt: number; overgeslagen: number; zonderTht: number; prijswijzigingen: Prijswijziging[] };
 
 export async function factuurInlezen(file: File): Promise<InleesResultaat> {

@@ -215,9 +215,14 @@ export function ProductForm({
   // (zelfde berekening als de server).
   const factorGetal = factor.trim() && num(factor) > 0 && num(factor) <= 20 ? num(factor) : null;
   const inkoopGetal = inkoop.trim() && num(inkoop) > 0 ? num(inkoop) : null;
-  const berekend = factorGetal != null && inkoopGetal != null
+  const uitFactor = factorGetal != null && inkoopGetal != null
     ? Math.ceil(Math.round(inkoopGetal * factorGetal * 100 * 1000) / 1000 / 5 - 1e-9) * 5 / 100
     : null;
+  // Factor en aankoopprijs zoals bewaard: de kassaprijs blijft wat ze is (ze kan hoger liggen, want
+  // ze zakt nooit vanzelf). Pas een andere factor of aankoopprijs rekent ze opnieuw uit (zoals de server).
+  const zelfdePrijsbasis = !!product && uitFactor != null && product.factor != null && Number(product.factor) === factorGetal
+    && (product.inkoopprijs != null ? Number(product.inkoopprijs) : null) === inkoopGetal;
+  const berekend = zelfdePrijsbasis ? Number(product!.verkoopprijs) : uitFactor;
   const btwPct = Number(meta.btwTarieven.find((b) => b.id === btwId)?.percentage ?? 0);
   const margePct = berekend != null && inkoopGetal != null && berekend > 0
     ? Math.round(((berekend / (1 + btwPct / 100) - inkoopGetal) / (berekend / (1 + btwPct / 100))) * 100)
@@ -335,7 +340,11 @@ export function ProductForm({
         <div style={{ ...muted, marginTop: -4, marginBottom: 10 }}>
           {berekend == null
             ? (factorGetal == null ? 'Geef een factor zoals 1,85.' : 'Geef de aankoopprijs, dan rekent de factor de verkoopprijs uit.')
-            : <>Aankoopprijs × {factor.trim()} = € {berekend.toFixed(2).replace('.', ',')} (naar boven op 5 cent){margePct != null ? ` · marge ${margePct}% van de verkoopprijs zonder BTW` : ''}. Komt er later een hogere aankoopprijs binnen, dan stijgt de verkoopprijs vanzelf mee.</>}
+            : zelfdePrijsbasis && uitFactor != null && berekend > uitFactor + 0.001
+              ? <>Aankoopprijs × {factor.trim()} = € {uitFactor.toFixed(2).replace('.', ',')}, maar de kassaprijs staat op € {berekend.toFixed(2).replace('.', ',')}: een kassaprijs zakt nooit vanzelf. Wil je ze verlagen, wijzig dan de factor of maak het vak leeg en tik de prijs in.</>
+            : zelfdePrijsbasis && uitFactor != null && berekend < uitFactor - 0.001
+              ? <>Aankoopprijs × {factor.trim()} = € {uitFactor.toFixed(2).replace('.', ',')}, maar de kassaprijs staat lager, op € {berekend.toFixed(2).replace('.', ',')}. Bij de volgende levering zet de factor ze op minstens € {uitFactor.toFixed(2).replace('.', ',')}.</>
+              : <>Aankoopprijs × {factor.trim()} = € {berekend.toFixed(2).replace('.', ',')} (naar boven op 5 cent){margePct != null ? ` · marge ${margePct}% van de verkoopprijs zonder BTW` : ''}. Komt er later een hogere aankoopprijs binnen, dan stijgt de verkoopprijs vanzelf mee.</>}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { Prisma, Eenheid } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { genereerBarcode } from '../common/barcode';
@@ -220,11 +220,17 @@ export class ProductsService {
   }
 
   async update(id: string, input: ProductInput) {
-    await this.findOne(id);
+    const huidig = await this.findOne(id);
     await this.controleerUniek(input.barcode, input.interneCode, id);
     const afdelingId = await this.bepaalAfdeling(input);
     // Factor meegestuurd: bewaren en de verkoopprijs daarmee uitrekenen. Niet meegestuurd: ongewijzigd.
     const factor = input.factor !== undefined ? leesFactor(input.factor) : undefined;
+    // Factor en aankoopprijs ongewijzigd: de kassaprijs blijft zoals ze is. Ze kan hoger liggen dan
+    // aankoopprijs × factor (een kassaprijs zakt nooit vanzelf, bv. na het inlezen van een factuur):
+    // een artikel bewaren mag ze dan niet stil verlagen. Enkel een andere factor of aankoopprijs rekent opnieuw.
+    const nr = (d: unknown) => (d == null ? null : Number(d));
+    const zelfdePrijsbasis = factor != null && nr(huidig.factor) === factor
+      && nr(input.inkoopprijs) === nr(huidig.inkoopprijs);
     return this.prisma.product.update({
       where: { id },
       data: {
@@ -234,7 +240,7 @@ export class ProductsService {
         // Niet meegestuurd = ongewijzigd: het productformulier kent deze velden niet, en de
         // kassaknoppen (DIV6, CADEAU, PRIJSKG…) hangen aan de interne code.
         ...(input.interneCode !== undefined ? { interneCode: input.interneCode || null } : {}),
-        verkoopprijs: new Prisma.Decimal(factor !== undefined ? verkoopMetFactor(input, factor) : Number(input.verkoopprijs)),
+        verkoopprijs: new Prisma.Decimal(zelfdePrijsbasis ? Number(huidig.verkoopprijs) : factor !== undefined ? verkoopMetFactor(input, factor) : Number(input.verkoopprijs)),
         ...(factor !== undefined ? { factor: factor != null ? new Prisma.Decimal(factor) : null } : {}),
         inkoopprijs: input.inkoopprijs != null ? new Prisma.Decimal(input.inkoopprijs) : null,
         isAlcohol: input.isAlcohol ?? false,
@@ -250,6 +256,31 @@ export class ProductsService {
         ...(input.statiegeldProductId !== undefined ? { statiegeldProductId: input.statiegeldProductId && input.statiegeldProductId !== id ? input.statiegeldProductId : null } : {}),
         ...(typeof input.thtNodig === 'boolean' ? { thtNodig: input.thtNodig } : {}),
       },
+      include: { btwTarief: true, afdeling: true, categorie: true, leverancier: true },
+    });
+  }
+
+  // Aan de kassa: een onbekende streepjescode aan een bestaand artikel koppelen (de echte code van
+  // het product, in plaats van een eigen winkelcode). Een eigen winkelcode (20…) of geen code wordt
+  // zo vervangen; een andere echte code enkel als dat uitdrukkelijk gevraagd wordt (vervang).
+  async zetBarcode(id: string, barcode: unknown, vervang: unknown) {
+    const code = String(barcode ?? '').replace(/\s+/g, '');
+    if (!/^[0-9A-Za-z-]{4,64}$/.test(code)) throw new BadRequestException('Ongeldige streepjescode.');
+    const p = await this.prisma.product.findUnique({ where: { id }, select: { id: true, naam: true, barcode: true, actief: true, vrijePrijs: true, isStatiegeld: true, eenheid: true } });
+    if (!p || !p.actief) throw new NotFoundException('Artikel niet gevonden.');
+    if (p.vrijePrijs || p.isStatiegeld) throw new BadRequestException('Aan dit artikel koppel je geen streepjescode.');
+    // Een weegartikel wordt gewogen (of via een weegetiket gescand): een vaste streepjescode zou
+    // bij elke scan 1 kg aanrekenen.
+    if (p.eenheid === 'KG') throw new BadRequestException(`${p.naam} is een weegartikel: dat koppel je niet aan een vaste streepjescode.`);
+    if (p.barcode === code) return this.findOne(id);
+    await this.controleerUniek(code, null, id);
+    const eigenCode = !p.barcode || /^20\d{11}$/.test(p.barcode);
+    if (!eigenCode && vervang !== true) {
+      throw new ConflictException({ code: 'BARCODE_VERVANGEN', huidig: p.barcode, message: `${p.naam} heeft al streepjescode ${p.barcode}. Vervangen door ${code}?` });
+    }
+    return this.prisma.product.update({
+      where: { id },
+      data: { barcode: code },
       include: { btwTarief: true, afdeling: true, categorie: true, leverancier: true },
     });
   }

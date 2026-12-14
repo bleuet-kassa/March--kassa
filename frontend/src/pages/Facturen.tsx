@@ -6,6 +6,8 @@ import {
 } from '../api/client';
 import { maakZoekIndex, zoekOpNaam, zoektOpNaam, woordenVan, type ZoekIndex } from '../kassaZoeken';
 import { thtStandaard } from '../tht';
+import { prijsPlan, prijsUitFactor, type PrijsArtikel } from '../prijsPlan';
+import { ververCache } from '../offline';
 
 // Eén factuurlijn zoals de gebruiker ze nakijkt.
 type Rij = {
@@ -13,22 +15,31 @@ type Rij = {
   omschrijving: string; // zoals op de factuur
   voorWinkel: boolean; // uit = niet in de kassa en niet in de voorraad (onthouden)
   productId: string | null; // bestaand artikel; leeg = nieuw artikel
-  waarom: 'vorige' | 'voorstel' | null; // waarom dit artikel al klaarstaat
+  waarom: 'vorige' | 'voorstel' | 'barcode' | null; // waarom dit artikel al klaarstaat
   voorstellen: string[]; // andere artikels met een gelijkaardige naam
   aantal: string; // zoals gefactureerd (bv. 2 trays)
   inkoop: string; // zoals gefactureerd (per tray), zonder btw
   per: string; // stuks per tray/doos
   perKeuze: { factuur: number; vorige: number } | null; // factuur en vorige keer verschillen: eerst kiezen
   tht: string;
+  artikelnummer: string; // van de leverancier (wordt onthouden)
+  codeArtikel: string | null; // het artikel met de streepjescode van het document (ook als je iets anders koos)
+  // bestaand artikel: wat er met de kassaprijs gebeurt (leeg = marge behouden, of de vaste factor)
+  eigenFactor: string;
+  eigenPrijs: string;
+  prijsOpen: boolean;
   // enkel voor een nieuw artikel
   naam: string;
   factor: string;
   verkoop: string;
+  barcode: string; // streepjescode van het product (van het document of gescand); leeg = eigen winkelcode
   btwTariefId: string;
   afdelingId: string;
   isAlcohol: boolean;
   alcoholZelf: boolean; // zelf aangevinkt: niet meer automatisch aanpassen
 };
+// Zoals de server: kort genoeg om twee scans na elkaar in hetzelfde vak als fout te herkennen.
+const BARCODE = /^[0-9A-Za-z-]{4,20}$/;
 type Kop = { sleutel: string; bestandHash: string; factuurdatum: string | null; eerder: InleesResultaat['eerderVerwerkt']; bron: 'ai' | 'lokaal' };
 type Standaard = { afdelingId: string; factor: string; btwTariefId: string };
 
@@ -37,11 +48,13 @@ const getal = (s: string) => (String(s).trim() === '' ? NaN : Number(String(s).t
 const metKomma = (n: number) => String(Math.round(n * 10000) / 10000).replace('.', ',');
 const euro = (n: number) => `€ ${n.toFixed(2).replace('.', ',')}`;
 const datumNl = (d: string) => new Date(d).toLocaleDateString('nl-BE', { timeZone: 'Europe/Brussels' });
-// Zelfde rekenregel als de server: aankoop × factor, naar boven op 5 cent.
-function prijsUitFactor(aankoop: number, factor: number) {
-  const cent = Math.round(aankoop * factor * 100 * 1000) / 1000;
-  return (Math.ceil(cent / 5 - 1e-9) * 5) / 100;
-}
+// Aankoopprijs per stuk zoals de server ze rekent: per verpakking gedeeld door het aantal erin.
+const stukPrijs = (r: Pick<Rij, 'inkoop' | 'per'>) => {
+  const per = r.per.trim() === '' ? 1 : getal(r.per);
+  const ink = r.inkoop.trim() === '' ? 0 : getal(r.inkoop);
+  return per > 0 && ink > 0 ? Math.round((ink / per) * 100) / 100 : 0;
+};
+const leegOfGetal = (s: string) => (s.trim() === '' ? null : getal(s));
 // Alcohol (leeftijdscontrole aan de kassa): standaard in de wijnkelder, behalve alcoholvrij en toebehoren.
 const GEEN_ALCOHOL = /(^|[^0-9.,])0 ?%|non[ -]?alcoholic|alcoholvrij|alcohol[ -]?free|coravin|vacu ?vin/i;
 const alcoholStandaard = (afdeling: string | undefined, naam: string) => /^wijn/i.test(afdeling ?? '') && !GEEN_ALCOHOL.test(naam);
@@ -96,13 +109,41 @@ export function Facturen() {
   // Artikels op naam (zonder hoofdletters, accenten en leestekens): een nieuw artikel met precies
   // dezelfde naam als een bestaand artikel is bijna altijd een dubbel.
   const perNaam = useMemo(() => new Map((producten ?? []).filter((p) => !p.vrijePrijs && !p.isStatiegeld).map((p) => [woordenVan(p.naam).join(' '), p])), [producten]);
+  // Artikels op streepjescode: een gescande code die al bij een artikel hoort, is geen nieuw artikel.
+  const perBarcode = useMemo(() => new Map((producten ?? []).filter((p) => p.barcode).map((p) => [p.barcode as string, p])), [producten]);
+  // De nieuwe kassaprijs per lijn, zoals de server ze zal rekenen: in de volgorde van de factuur,
+  // zodat twee lijnen van hetzelfde artikel na elkaar tellen.
+  const prijzen = useMemo(() => {
+    const stand = new Map<string, PrijsArtikel>();
+    const uit = new Map<number, ReturnType<typeof prijsPlan>>();
+    for (const r of rijen) {
+      if (!r.voorWinkel || !r.productId) continue;
+      const p = perId.get(r.productId);
+      if (!p) continue;
+      const nu = stand.get(p.id) ?? { inkoopprijs: p.inkoopprijs != null ? Number(p.inkoopprijs) : null, verkoopprijs: Number(p.verkoopprijs), factor: p.factor != null ? Number(p.factor) : null, eenheid: p.eenheid };
+      const f = leegOfGetal(r.eigenFactor);
+      const prijs = f == null ? leegOfGetal(r.eigenPrijs) : null;
+      const aankoop = stukPrijs(r);
+      if (!(aankoop > 0) && !(prijs != null && prijs > 0)) { uit.set(r.key, prijsPlan(nu, 0)); continue; }
+      const plan = prijsPlan(nu, aankoop, {
+        margeBehouden: true,
+        factor: f != null && f > 0 && f <= 20 ? Math.round(f * 1000) / 1000 : null,
+        verkoopprijs: prijs != null && prijs > 0 ? prijs : null,
+      });
+      uit.set(r.key, plan);
+      stand.set(p.id, { inkoopprijs: plan.inkoopprijs, verkoopprijs: plan.verkoopprijs, factor: plan.bewaarFactor ?? nu.factor, eenheid: nu.eenheid });
+    }
+    return uit;
+  }, [rijen, perId]);
   const afdelingNaam = (id: string) => meta?.afdelingen.find((a) => a.id === id)?.naam;
   const thtNodig = (r: Rij) => (r.productId ? perId.get(r.productId)?.thtNodig ?? true : thtStandaard(afdelingNaam(r.afdelingId), null, r.naam));
 
   // Standaard voor nieuwe artikels: zoals de meeste artikels van deze leverancier.
   function standaardVoor(levId: string | null, m: Meta, ps: ProductVol[]): Standaard {
     const eigen = levId ? ps.filter((p) => p.leverancierId === levId) : [];
-    const factor = meestGebruikt(eigen.map((p) => p.factor));
+    // Enkel factoren die iemand zelf koos (hoogstens 2 decimalen, bv. 1,85): een onthouden marge
+    // (bv. 2,631) is geen goede standaard voor een nieuw artikel.
+    const factor = meestGebruikt(eigen.map((p) => p.factor).filter((f) => f != null && Math.abs(Number(f) * 100 - Math.round(Number(f) * 100)) < 1e-6));
     const btw21 = m.btwTarieven.find((b) => Number(b.percentage) === 21)?.id ?? m.btwTarieven[0]?.id ?? '';
     return {
       afdelingId: meestGebruikt(eigen.map((p) => p.afdelingId)) ?? '',
@@ -115,7 +156,8 @@ export function Facturen() {
     // Onthouden bij deze leverancier: zo overnemen. Onthouden bij een andere leverancier: enkel het
     // artikel, als voorstel (geen "niet voor de winkel" en geen verpakking van een ander overnemen).
     const k = r.koppeling;
-    const eigen = k?.zelfdeLeverancier ? k : null;
+    // Zeker: dezelfde lijn bij deze leverancier. Enkel op artikelnummer herkend: een voorstel.
+    const eigen = k?.zelfdeLeverancier && !k.viaNummer ? k : null;
     const vorige = eigen && !eigen.nietVoorWinkel && eigen.productId && kaart.has(eigen.productId) ? eigen.productId : null;
     const elders = !eigen && k && !k.nietVoorWinkel && k.productId && kaart.has(k.productId) ? k.productId : null;
     // Een sterk voorstel op naam: alle woorden van het artikel staan op de lijn, en geen ander artikel past even goed.
@@ -123,22 +165,29 @@ export function Facturen() {
     const [v1, v2] = bruikbaar;
     const opNaam = v1 && v1.score >= 0.8 && (!v2 || v2.score < v1.score) ? v1.productId : null;
     const sterk = !vorige && !eigen?.nietVoorWinkel ? elders ?? opNaam : null;
-    const productId = vorige ?? sterk;
+    // De streepjescode op het document hoort bij een artikel: dat is het, tenzij je bij deze
+    // leverancier iets anders koos (een ander artikel, of "niet voor de winkel"). Dan blijft je
+    // keuze staan en is de streepjescode een voorstel.
+    const opCode = r.opBarcode && kaart.has(r.opBarcode) ? r.opBarcode : null;
+    const codeTegen = !!opCode && !!eigen && (eigen.nietVoorWinkel || (vorige != null && vorige !== opCode));
+    const productId = (opCode && !codeTegen ? opCode : null) ?? vorige ?? sterk;
     const btw = r.btwPercentage != null ? m.btwTarieven.find((b) => Number(b.percentage) === Number(r.btwPercentage))?.id : undefined;
     const afdelingId = std.afdelingId;
     // Stuks per verpakking: je eigen keuze van vorige keer gaat voor; staat er op de factuur iets anders, dan eerst kiezen.
-    const perVorige = vorige && eigen ? eigen.perVerpakking : null;
+    const perVorige = vorige && eigen && productId === vorige ? eigen.perVerpakking : null;
     const perFactuur = r.perVerpakking ?? null;
     return {
       key, omschrijving: r.omschrijving,
       voorWinkel: !eigen?.nietVoorWinkel,
-      productId, waarom: vorige ? 'vorige' : sterk ? 'voorstel' : null,
-      voorstellen: [...(elders && elders !== productId ? [elders] : []), ...bruikbaar.map((v) => v.productId)].filter((id, i, xs) => id !== productId && xs.indexOf(id) === i),
+      productId, waarom: opCode && productId === opCode ? 'barcode' : vorige ? 'vorige' : sterk ? 'voorstel' : null,
+      voorstellen: [...(codeTegen && opCode ? [opCode] : []), ...(elders && elders !== productId ? [elders] : []), ...bruikbaar.map((v) => v.productId)].filter((id, i, xs) => id !== productId && xs.indexOf(id) === i),
       aantal: metKomma(r.aantal), inkoop: r.eenheidsprijs > 0 ? metKomma(r.eenheidsprijs) : '',
       per: String(perVorige ?? perFactuur ?? 1),
       perKeuze: perVorige != null && perFactuur != null && perVorige !== perFactuur ? { factuur: perFactuur, vorige: perVorige } : null,
       tht: '',
-      naam: r.omschrijving, factor: std.factor, verkoop: '',
+      artikelnummer: r.artikelnummer ?? '', codeArtikel: opCode,
+      eigenFactor: '', eigenPrijs: '', prijsOpen: false,
+      naam: r.omschrijving, factor: std.factor, verkoop: '', barcode: r.ean ?? '',
       btwTariefId: btw ?? std.btwTariefId, afdelingId,
       isAlcohol: alcoholStandaard(m.afdelingen.find((a) => a.id === afdelingId)?.naam, r.omschrijving), alcoholZelf: false,
     };
@@ -234,11 +283,24 @@ export function Facturen() {
     const stuks = Math.round(a * per * 1000) / 1000;
     if (r.productId) {
       const p = perId.get(r.productId);
-      return p && p.eenheid !== 'KG' && !Number.isInteger(stuks) ? `${p.naam} tel je per stuk.` : null;
+      if (p && p.eenheid !== 'KG' && !Number.isInteger(stuks)) return `${p.naam} tel je per stuk.`;
+      const ef = leegOfGetal(r.eigenFactor);
+      if (ef != null && !(ef > 0 && ef <= 20)) return 'Geef een geldige factor (bv. 1,85) of laat het vak leeg.';
+      if (ef != null && !(stukPrijs(r) > 0)) return 'Met een factor heb je een aankoopprijs nodig.';
+      const ep = leegOfGetal(r.eigenPrijs);
+      if (ef == null && ep != null && !(ep > 0 && ep <= 100000)) return 'Geef een geldige kassaprijs.';
+      return null;
     }
     if (!r.naam.trim()) return 'Geef een naam voor het nieuwe artikel.';
     const zelfdeNaam = perNaam.get(woordenVan(r.naam).join(' '));
     if (zelfdeNaam) return `Er bestaat al een artikel "${zelfdeNaam.naam}". Koppel de lijn aan dat artikel, of geef het nieuwe artikel een andere naam.`;
+    if (!r.afdelingId) return 'Kies een afdeling: anders staat het artikel op geen enkele kassatoets.';
+    const code = r.barcode.replace(/\s+/g, '');
+    if (code && !BARCODE.test(code)) return 'Ongeldige streepjescode.';
+    const bezitter = code ? perBarcode.get(code) : undefined;
+    if (bezitter) return `Deze streepjescode hoort al bij "${bezitter.naam}": koppel de lijn aan dat artikel.`;
+    const dubbel = code ? rijen.find((x) => x.key !== r.key && x.voorWinkel && !x.productId && x.barcode.replace(/\s+/g, '') === code && woordenVan(x.naam).join(' ') !== woordenVan(r.naam).join(' ')) : undefined;
+    if (dubbel) return `Dezelfde streepjescode staat ook bij "${dubbel.naam}".`;
     if (!r.btwTariefId) return 'Kies een btw-tarief.';
     if (!Number.isInteger(stuks)) return 'Een nieuw artikel tel je per stuk. Maak een weegartikel eerst aan in Beheer en kies het dan.';
     const f = r.factor.trim() === '' ? null : getal(r.factor);
@@ -269,8 +331,15 @@ export function Facturen() {
       const regels: VerwerkRegel[] = rijen.map((r) => ({
         omschrijving: r.omschrijving, voorWinkel: r.voorWinkel, productId: r.productId,
         aantal: r.aantal, inkoopprijs: r.inkoop.trim() || '0', perVerpakking: r.per.trim() || '1', tht: r.tht || null,
-        ...(r.productId ? {} : {
+        artikelnummer: r.artikelnummer.trim() || null,
+        ...(r.productId ? {
+          // Niets ingevuld = de marge behouden; de server rekent na en weigert als het anders uitkomt.
+          kassaFactor: r.eigenFactor.trim() || null,
+          kassaPrijs: r.eigenFactor.trim() ? null : r.eigenPrijs.trim() || null,
+          verwachtVerkoop: r.voorWinkel ? prijzen.get(r.key)?.verkoopprijs ?? null : null,
+        } : {
           naam: r.naam.trim(), factor: r.factor.trim() || null, verkoopprijs: r.factor.trim() ? null : r.verkoop,
+          barcode: r.barcode.replace(/\s+/g, '') || null,
           btwTariefId: r.btwTariefId, afdelingId: r.afdelingId || null, isAlcohol: r.isAlcohol,
         }),
       }));
@@ -282,11 +351,17 @@ export function Facturen() {
       setKlaar(res); setRijen([]); setKop(null); setBevestig(null); setToonFouten(false); setMelding('');
       window.dispatchEvent(new Event('voorraad-gewijzigd'));
       getProductenBeheer('').then((p) => { if (Array.isArray(p)) setProducten(p); }).catch(() => {});
+      // De nieuwe prijzen meteen in de kassacache: een kassa in een ander tabblad neemt ze over.
+      void ververCache();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       const f = err as ApiFout;
       if (f.code === 'AL_VERWERKT' || f.code === 'PRIJS_BEVESTIGEN') {
         setBevestig({ code: f.code, tekst: f.message });
+      } else if (f.code === 'PRIJS_GEWIJZIGD') {
+        // Intussen gewijzigd: de artikels opnieuw ophalen, dan tonen de lijnen de juiste nieuwe prijzen.
+        setFout(f.message);
+        getProductenBeheer('').then((p) => { if (Array.isArray(p)) setProducten(p); }).catch(() => {});
       } else {
         setFout(f.message || 'Verwerken mislukt');
         const m = /^Regel (\d+):/.exec(f.message || '');
@@ -311,6 +386,8 @@ export function Facturen() {
   const telUit = rijen.length - actief.length;
   const telZonderTht = actief.filter((r) => !r.tht && thtNodig(r)).length;
   const telVoorstel = actief.filter((r) => r.waarom === 'voorstel').length;
+  const telStijgt = actief.filter((r) => { const pl = r.productId ? prijzen.get(r.key) : undefined; return !!pl && pl.verkoopprijs > pl.oudeVerkoop + 1e-9; }).length;
+  const telZonderMarge = actief.filter((r) => r.productId && prijzen.get(r.key)?.bron === 'GEEN' && stukPrijs(r) > 0).length;
   const geblokkeerd = !!kop?.eerder && !toch;
 
   return (
@@ -420,13 +497,17 @@ export function Facturen() {
                 </div>
 
                 {!r.voorWinkel ? (
-                  <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>Niet voor de winkel: komt niet in de kassa en niet in de voorraad. Dat wordt onthouden voor de volgende factuur.</div>
+                  <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
+                    Niet voor de winkel: komt niet in de kassa en niet in de voorraad. Dat wordt onthouden voor de volgende factuur.
+                    {r.codeArtikel && perId.get(r.codeArtikel) && <> De streepjescode op het document hoort wel bij het winkelartikel "{perId.get(r.codeArtikel)?.naam}".</>}
+                  </div>
                 ) : (
                   <>
                     <div style={rij}>
                       {p ? (
                         <>
                           <span style={chip}>{p.naam}</span>
+                          {r.waarom === 'barcode' && <span style={{ ...badge, background: '#dcfce7', color: '#166534' }}>zelfde streepjescode</span>}
                           {r.waarom === 'vorige' && <span style={{ ...badge, background: '#dcfce7', color: '#166534' }}>zoals vorige keer</span>}
                           {r.waarom === 'voorstel' && <span style={{ ...badge, background: '#fef3c7', color: '#92400e' }}>voorstel: kijk na</span>}
                           <span style={{ fontSize: 12, color: '#6b7280' }}>
@@ -479,17 +560,29 @@ export function Facturen() {
                       </div>
                     )}
                     {hint && !pk && <div style={{ ...geel, margin: '6px 0 0' }}>{hint}</div>}
+                    {p && r.codeArtikel && r.codeArtikel !== p.id && perId.get(r.codeArtikel) && (
+                      <div style={{ ...geel, margin: '6px 0 0', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span>De streepjescode op het document hoort bij "{perId.get(r.codeArtikel)?.naam}", niet bij {p.naam}.</span>
+                        <button type="button" onClick={() => zet(r.key, { productId: r.codeArtikel, waarom: 'barcode' })} style={btnGrijs}>Koppel aan {perId.get(r.codeArtikel)?.naam}</button>
+                      </div>
+                    )}
+                    {p && <KassaprijsRegel r={r} plan={prijzen.get(r.key)} stukprijs={stukprijs} heeftInkoop={p.inkoopprijs != null && Number(p.inkoopprijs) > 0} onZet={(w) => zet(r.key, w)} />}
 
                     {!p && (
                       <div style={{ ...rij, background: '#f8fafc', borderRadius: 8, padding: 8 }}>
                         <label style={{ ...lab, flex: '2 1 220px' }}>Naam in de kassa
                           <input value={r.naam} onChange={(e) => zet(r.key, { naam: e.target.value })} maxLength={200} style={{ ...inp, width: '100%' }} />
                         </label>
-                        <label style={lab}>Afdeling
+                        <label style={lab}>Afdeling *
                           <select value={r.afdelingId} onChange={(e) => zetAfdeling(r, e.target.value)} style={inp}>
-                            <option value="">— geen —</option>
+                            <option value="">— kies —</option>
                             {meta.afdelingen.map((a) => <option key={a.id} value={a.id}>{a.naam}</option>)}
                           </select>
+                        </label>
+                        <label style={lab} title="Scan de streepjescode op het product, dan herkent de kassa het meteen. Leeg = de kassa maakt een eigen winkelcode.">Streepjescode (scan het product)
+                          <input value={r.barcode} onChange={(e) => zet(r.key, { barcode: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                            onFocus={(e) => e.target.select()} /* een scan vervangt de code die er al staat */
+                            placeholder="leeg = eigen winkelcode" inputMode="numeric" style={{ ...inp, width: 170 }} />
                         </label>
                         <label style={lab}>Btw
                           <select value={r.btwTariefId} onChange={(e) => zet(r.key, { btwTariefId: e.target.value })} style={inp}>
@@ -511,6 +604,16 @@ export function Facturen() {
                         </label>
                       </div>
                     )}
+                    {!p && (() => {
+                      // De gescande code hoort al bij een artikel: dan is het geen nieuw artikel.
+                      const bezitter = r.barcode.trim() ? perBarcode.get(r.barcode.replace(/\s+/g, '')) : undefined;
+                      return bezitter ? (
+                        <div style={{ ...geel, margin: '6px 0 0', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span>Deze streepjescode hoort bij "{bezitter.naam}".</span>
+                          <button type="button" onClick={() => zet(r.key, { productId: bezitter.id, waarom: 'barcode' })} style={btnGrijs}>Koppel aan {bezitter.naam}</button>
+                        </div>
+                      ) : null;
+                    })()}
                     {probleemTekst && <div style={{ color: '#b91c1c', fontSize: 13, marginTop: 6 }}>{probleemTekst}</div>}
                   </>
                 )}
@@ -522,6 +625,8 @@ export function Facturen() {
             <div style={{ ...vak, position: 'sticky', bottom: 0, background: '#fff', boxShadow: '0 -2px 8px rgba(0,0,0,0.06)' }}>
               {nieuweRijen.length > 0 && <div style={uitleg}>Er komen <strong>{nieuweRijen.length} nieuwe artikels</strong> in de kassa. Bestaat een artikel al? Koppel het dan, anders staat het er twee keer in.</div>}
               {telVoorstel > 0 && <div style={uitleg}>{telVoorstel} {telVoorstel === 1 ? 'lijn staat' : 'lijnen staan'} op een voorstel (oranje): kijk na of het juiste artikel gekozen is.</div>}
+              {telStijgt > 0 && <div style={uitleg}><strong>{telStijgt} {telStijgt === 1 ? 'kassaprijs stijgt' : 'kassaprijzen stijgen'}</strong> (in het blauw bij de lijnen). De kassa neemt de nieuwe prijzen over.</div>}
+              {telZonderMarge > 0 && <div style={uitleg}>{telZonderMarge} {telZonderMarge === 1 ? 'artikel heeft' : 'artikels hebben'} nog geen gekende marge: de kassaprijs blijft, tenzij je bij de lijn een factor of een kassaprijs geeft.</div>}
               {telZonderTht > 0 && <div style={uitleg}>{telZonderTht} {telZonderTht === 1 ? 'lijn' : 'lijnen'} zonder THT terwijl het artikel er een nodig heeft. Dat mag: je kan de THT later invullen bij Voorraad.</div>}
               {bevestig && (
                 <div style={{ ...oranje, margin: '8px 0' }}>
@@ -581,6 +686,65 @@ function ArtikelZoeker({ index, producten, onKies }: { index: ZoekIndex<ProductV
   );
 }
 
+// Wat er met de kassaprijs van een gekoppeld artikel gebeurt, met de keuze om het aan te passen:
+// een eigen factor (wordt onthouden) of een kassaprijs voor deze keer. De kassaprijs zakt nooit.
+function KassaprijsRegel({ r, plan, stukprijs, heeftInkoop, onZet }: { r: Rij; plan: ReturnType<typeof prijsPlan> | undefined; stukprijs: number; heeftInkoop: boolean; onZet: (w: Partial<Rij>) => void }) {
+  if (!plan) return null;
+  const stijgt = plan.verkoopprijs > plan.oudeVerkoop + 1e-9;
+  const eigen = !!(r.eigenFactor.trim() || r.eigenPrijs.trim());
+  const f = plan.factor != null ? metKomma(plan.factor) : '';
+  let kleur = stijgt ? '#1e40af' : '#6b7280';
+  let hoe = '';
+  if (plan.bron === 'MARGE') {
+    const onthouden = plan.bewaarFactor != null ? '; dat wordt de factor van dit artikel' : '';
+    hoe = stijgt ? `marge ×${f} behouden${onthouden}` : `aankoopprijs niet hoger${plan.bewaarFactor != null ? `; de marge ×${f} wordt de factor van dit artikel` : ''}`;
+  } else if (plan.bron === 'FACTOR') {
+    const metFactor = prijsUitFactor(plan.inkoopprijs ?? 0, plan.factor ?? 0);
+    if (!r.eigenFactor.trim()) hoe = `vaste factor ×${f}`;
+    else if (metFactor < plan.oudeVerkoop - 1e-9) hoe = `factor ×${f} wordt onthouden; ze geeft nu ${euro(metFactor)}, lager dan de kassaprijs van nu, en die zakt nooit. Ze stijgt pas als aankoopprijs × ${f} erboven komt`;
+    else hoe = `factor ×${f}, wordt onthouden`;
+  } else if (plan.bron === 'INGEGEVEN') {
+    const ingegeven = plan.ingegeven ?? 0;
+    const getypt = leegOfGetal(r.eigenPrijs) ?? 0;
+    const metVasteFactor = plan.factor != null && (plan.inkoopprijs ?? 0) > 0 ? prijsUitFactor(plan.inkoopprijs ?? 0, plan.factor) : null;
+    if (metVasteFactor != null && plan.verkoopprijs > ingegeven + 1e-9 && metVasteFactor > plan.oudeVerkoop + 1e-9) {
+      hoe = `lager dan aankoopprijs × vaste factor ${f} (${euro(metVasteFactor)}): de factor blijft gelden, dus dat wordt de kassaprijs. Lager kan enkel met een lagere factor`;
+    } else if (plan.verkoopprijs > ingegeven + 1e-9) hoe = 'lager dan nu: de kassaprijs zakt nooit';
+    else {
+      hoe = 'zelf ingegeven, enkel deze keer';
+      if (Math.round(ingegeven * 100) !== Math.round(getypt * 100)) hoe += ' (naar boven afgerond op 5 cent, zoals de kassa aanrekent)';
+      if (metVasteFactor != null) hoe += `; de vaste factor ×${f} blijft`;
+    }
+  } else if (stukprijs > 0) {
+    kleur = '#92400e';
+    hoe = heeftInkoop
+      ? 'de marge (kassaprijs ÷ aankoopprijs) ligt niet tussen 1 en 20, dus die gebruiken we niet: geef een factor of een kassaprijs, anders blijft ze'
+      : 'nog geen aankoopprijs bij dit artikel, dus geen marge gekend: geef een factor of een kassaprijs, anders blijft ze';
+  }
+  return (
+    <div style={{ marginTop: 6, fontSize: 13 }}>
+      <span style={{ color: kleur, fontWeight: stijgt ? 600 : 400 }}>
+        {stijgt ? <>Kassaprijs {euro(plan.oudeVerkoop)} → {euro(plan.verkoopprijs)}</> : <>Kassaprijs blijft {euro(plan.oudeVerkoop)}</>}
+      </span>
+      {hoe && <span style={{ color: plan.bron === 'GEEN' && stukprijs > 0 ? '#92400e' : '#6b7280' }}> · {hoe}</span>}
+      {' '}<button type="button" onClick={() => onZet({ prijsOpen: !r.prijsOpen })} style={btnLink}>{r.prijsOpen ? 'Sluiten' : eigen ? 'Aangepast…' : 'Aanpassen'}</button>
+      {r.prijsOpen && (
+        <div style={{ ...rij, marginTop: 4 }}>
+          <label style={lab}>Factor (wordt onthouden)
+            <input value={r.eigenFactor} onChange={(e) => onZet({ eigenFactor: e.target.value, eigenPrijs: '' })} placeholder={plan.factor != null ? metKomma(plan.factor) : 'bv. 1,85'} inputMode="decimal" style={{ ...inp, width: 90 }} />
+          </label>
+          <label style={lab}>of kassaprijs, enkel nu (incl. btw)
+            <input value={r.eigenPrijs} onChange={(e) => onZet({ eigenPrijs: e.target.value, eigenFactor: '' })} inputMode="decimal" style={{ ...inp, width: 110 }} />
+          </label>
+          {eigen && <button type="button" onClick={() => onZet({ eigenFactor: '', eigenPrijs: '' })} style={btnGrijs}>Terug naar standaard</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const HOE: Record<string, string> = { MARGE: 'marge behouden', FACTOR: 'factor', INGEGEVEN: 'zelf ingegeven', GEEN: '' };
+
 function Resultaat({ klaar }: { klaar: VerwerkResultaat }) {
   return (
     <div style={{ ...vak, marginTop: 14, borderColor: '#86efac', background: '#f0fdf4' }}>
@@ -591,15 +755,18 @@ function Resultaat({ klaar }: { klaar: VerwerkResultaat }) {
       )}
       {klaar.prijswijzigingen.length > 0 && (
         <div style={{ marginTop: 8, overflowX: 'auto' }}>
-          <div style={{ fontSize: 13, color: '#374151', marginBottom: 4 }}>Nieuwe prijzen (de aankoopprijs zakt nooit vanzelf; met een factor stijgt de verkoopprijs mee):</div>
+          <div style={{ fontSize: 13, color: '#374151', marginBottom: 4 }}>Nieuwe prijzen (de aankoopprijs en de kassaprijs zakken nooit vanzelf). De kassa neemt ze over:</div>
           <table style={{ borderCollapse: 'collapse', fontSize: 13 }}>
-            <thead><tr style={{ textAlign: 'left', color: '#6b7280' }}><th style={cel}>Artikel</th><th style={cel}>Aankoop</th><th style={cel}>Verkoop</th></tr></thead>
+            <thead><tr style={{ textAlign: 'left', color: '#6b7280' }}><th style={cel}>Artikel</th><th style={cel}>Aankoop</th><th style={cel}>Kassaprijs</th><th style={cel}>Hoe</th></tr></thead>
             <tbody>
               {klaar.prijswijzigingen.map((w, i) => (
                 <tr key={i}>
                   <td style={cel}>{w.naam}</td>
                   <td style={cel}>{w.oudeInkoop != null ? euro(w.oudeInkoop) : '—'} → {euro(w.inkoopprijs)}</td>
-                  <td style={cel}>{euro(w.oudeVerkoop)} → <strong>{euro(w.verkoopprijs)}</strong></td>
+                  <td style={cel}>{w.verkoopprijs !== w.oudeVerkoop ? <>{euro(w.oudeVerkoop)} → <strong>{euro(w.verkoopprijs)}</strong></> : <>blijft {euro(w.verkoopprijs)}</>}</td>
+                  <td style={{ ...cel, color: '#6b7280' }}>
+                    {w.bron ? HOE[w.bron] : ''}{w.factor != null && w.bron !== 'INGEGEVEN' ? ` ×${metKomma(w.factor)}` : ''}{w.factorBewaard != null ? ' (onthouden)' : ''}
+                  </td>
                 </tr>
               ))}
             </tbody>

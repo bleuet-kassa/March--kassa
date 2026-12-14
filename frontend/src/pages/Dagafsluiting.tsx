@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
-  getDagoverzicht, dagAfsluiten, getAfsluitingen, getDagRapport, dagafsluitingCsvUrl,
+  getDagoverzicht, dagAfsluiten, getAfsluitingen, getAfsluitingMaanden, getDagRapport, downloadDagafsluitingCsv,
   getMeta, updateOnderneming, scradaVerstuurDag,
-  type Dagrapport, type AfsluitingKort,
+  type Dagrapport, type AfsluitingKort, type AfsluitingMaand,
 } from '../api/client';
 import { getVerkoper } from '../auth';
 
@@ -38,18 +38,49 @@ export function Dagafsluiting() {
   const [rapport, setRapport] = useState<Dagrapport | null>(null);
   const [afgesloten, setAfgesloten] = useState(false);
   const [register, setRegister] = useState<AfsluitingKort[]>([]);
+  // Het register per maand: de keuzelijst met de maanden, en de gekozen maand.
+  const [maanden, setMaanden] = useState<AfsluitingMaand[]>([]);
+  const [maand, setMaand] = useState('');
+  const [registerBezig, setRegisterBezig] = useState(false);
   const [fout, setFout] = useState('');
   const [bezig, setBezig] = useState(false);
   // onderneming-gegevens voor op het ticket
   const [ond, setOnd] = useState({ naam: '', btwNummer: '', adres: '' });
   const [ondOpgeslagen, setOndOpgeslagen] = useState('');
 
+  // De maanden ophalen en de gekozen maand tonen (voorkeur: de gevraagde maand, anders de huidige
+  // keuze als die nog bestaat, anders de nieuwste maand).
+  async function laadRegister(voorkeur?: string) {
+    const lijst = await getAfsluitingMaanden();
+    setMaanden(lijst);
+    const kies = [voorkeur, maand].find((m) => m && lijst.some((x) => x.maand === m)) ?? lijst[0]?.maand ?? '';
+    setMaand(kies);
+    setRegister(kies ? await getAfsluitingen(kies) : []);
+  }
+  const laatsteKeuze = useRef(''); // snel na elkaar kiezen: enkel het antwoord van de laatste keuze telt
+  async function kiesMaand(m: string) {
+    laatsteKeuze.current = m;
+    setMaand(m); setFout('');
+    setRegisterBezig(true);
+    try {
+      const lijst = await getAfsluitingen(m);
+      if (laatsteKeuze.current === m) setRegister(lijst);
+    } catch {
+      if (laatsteKeuze.current === m) { setRegister([]); setFout('Kon het register van die maand niet laden.'); }
+    } finally { if (laatsteKeuze.current === m) setRegisterBezig(false); }
+  }
+  async function csv(id: string, dag: string) {
+    setFout('');
+    try { await downloadDagafsluitingCsv(id, dag); }
+    catch (e) { setFout(e instanceof Error ? e.message : 'CSV ophalen mislukt'); }
+  }
+
   async function laad() {
     setFout('');
     try {
       setRapport(await getDagoverzicht());
       setAfgesloten(false);
-      setRegister(await getAfsluitingen());
+      await laadRegister();
       const m = await getMeta();
       if (m.onderneming) setOnd({ naam: m.onderneming.naam, btwNummer: m.onderneming.btwNummer ?? '', adres: m.onderneming.adres ?? '' });
     } catch {
@@ -82,7 +113,8 @@ export function Dagafsluiting() {
           window.alert(s.verstuurd ? `Verstuurd naar Scrada${s.ref ? ` (ref ${s.ref})` : ''}.` : s.modus === 'test' ? 'Scrada is nog niet gekoppeld (dry-run): niets verstuurd.' : `Niet verstuurd: ${s.fout ?? s.melding ?? 'fout'}`);
         } catch (e) { window.alert(e instanceof Error ? e.message : 'Versturen naar Scrada mislukt'); }
       }
-      setRegister(await getAfsluitingen());
+      // Het register toont de maand van de dag die net afgesloten werd.
+      await laadRegister(r.boekdatum?.slice(0, 7));
       // Vergeten dagen: de volgende open dag staat meteen klaar om apart af te sluiten.
       if (r.resterendeDagen && r.resterendeDagen.length > 0) {
         window.alert(`Er staan nog ${r.resterendeDagen.length} dag(en) open: ${r.resterendeDagen.map(datumNl).join(', ')}.\n\nDe volgende dag (${datumNl(r.resterendeDagen[0])}) staat nu klaar — klik opnieuw op "Dag afsluiten".`);
@@ -94,8 +126,9 @@ export function Dagafsluiting() {
   }
 
   async function bekijk(id: string) {
-    setRapport(await getDagRapport(id));
-    setAfgesloten(true);
+    setFout('');
+    try { setRapport(await getDagRapport(id)); setAfgesloten(true); }
+    catch (e) { setFout(e instanceof Error ? e.message : 'Kon die dag niet openen.'); }
   }
 
   if (!rapport) return <div>{fout || 'Laden…'}</div>;
@@ -136,8 +169,20 @@ export function Dagafsluiting() {
         )}
         {fout && <p style={{ color: 'crimson' }}>{fout}</p>}
 
-        <h3 style={{ marginTop: 20 }}>Register</h3>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+        <h3 style={{ marginTop: 20, marginBottom: 6 }}>Register</h3>
+        {maanden.length > 0 && (
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, color: '#6b7280', marginBottom: 8 }}>
+            Maand
+            <select value={maand} onChange={(e) => void kiesMaand(e.target.value)} style={{ ...inp, marginBottom: 0, fontSize: 14, color: '#111827' }}>
+              {maanden.map((m) => (
+                <option key={m.maand} value={m.maand}>
+                  {maandNaam(m.maand)} · {m.aantal} dag{m.aantal === 1 ? '' : 'en'} · {euro(m.totaal)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14, opacity: registerBezig ? 0.5 : 1 }}>
           <thead>
             <tr style={{ textAlign: 'left', borderBottom: '1px solid #ddd', fontSize: 12, color: '#666' }}>
               <th style={{ padding: 4 }}>Nr</th><th style={{ padding: 4 }}>Datum</th>
@@ -145,32 +190,26 @@ export function Dagafsluiting() {
             </tr>
           </thead>
           <tbody>
-            {register.map((a, i) => {
-              // Per maand een kopregel met het maandtotaal van de dagontvangsten.
-              const maand = (a.boekdatum ?? a.tot).slice(0, 7);
-              const vorige = i > 0 ? (register[i - 1].boekdatum ?? register[i - 1].tot).slice(0, 7) : null;
-              const inMaand = register.filter((x) => (x.boekdatum ?? x.tot).slice(0, 7) === maand);
-              return (
-              <Fragment key={a.id}>
-              {maand !== vorige && (
-                <tr style={{ background: '#f3f4f6', fontWeight: 700 }}>
-                  <td colSpan={2} style={{ padding: '6px 4px' }}>{maandNaam(maand)} <span style={{ fontWeight: 400, color: '#6b7280' }}>· {inMaand.length} dag{inMaand.length === 1 ? '' : 'en'}</span></td>
-                  <td style={{ padding: '6px 4px', textAlign: 'right' }}>{euro(inMaand.reduce((s, x) => s + Number(x.totaal), 0))}</td>
-                  <td style={{ padding: '6px 4px', fontWeight: 400, fontSize: 12, color: '#6b7280' }}>maandtotaal</td>
-                </tr>
-              )}
-              <tr style={{ borderBottom: '1px solid #f0f0f0' }}>
+            {register.map((a) => (
+              <tr key={a.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
                 <td style={{ padding: 4 }}>{a.volgnummer ?? '—'}</td>
                 <td style={{ padding: 4 }} title={`Afgesloten op ${new Date(a.tot).toLocaleString('nl-BE')}`}>{a.boekdatum ? new Date(a.boekdatum + 'T12:00:00').toLocaleDateString('nl-BE') : new Date(a.tot).toLocaleDateString('nl-BE')}</td>
                 <td style={{ padding: 4, textAlign: 'right' }}>{euro(a.totaal)}</td>
                 <td style={{ padding: 4, whiteSpace: 'nowrap' }}>
                   <button onClick={() => bekijk(a.id)} style={btnMini}>Bekijk</button>{' '}
-                  <a href={dagafsluitingCsvUrl(a.id)} style={{ ...btnMini, textDecoration: 'none', color: '#2563eb' }}>CSV</a>
+                  <button onClick={() => void csv(a.id, (a.boekdatum ?? a.tot).slice(0, 10))} style={{ ...btnMini, color: '#2563eb' }}>CSV</button>
                 </td>
               </tr>
-              </Fragment>
-              );
-            })}
+            ))}
+            {register.length > 0 && (
+              <tr style={{ background: '#f3f4f6', fontWeight: 700 }}>
+                <td colSpan={2} style={{ padding: '6px 4px' }}>
+                  Totaal {maand ? maandNaam(maand) : ''} <span style={{ fontWeight: 400, color: '#6b7280' }}>· {register.length} dag{register.length === 1 ? '' : 'en'}</span>
+                </td>
+                <td style={{ padding: '6px 4px', textAlign: 'right' }}>{euro(register.reduce((s, x) => s + Number(x.totaal), 0))}</td>
+                <td />
+              </tr>
+            )}
             {register.length === 0 && <tr><td colSpan={4} style={{ padding: 12, color: '#999' }}>Nog geen afsluitingen.</td></tr>}
           </tbody>
         </table>
@@ -181,7 +220,7 @@ export function Dagafsluiting() {
         <Ticket rapport={rapport} afgesloten={afgesloten} />
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button onClick={() => window.print()} style={{ ...btnGrijs, flex: 1 }}>Afdrukken</button>
-          {rapport.id && <a href={dagafsluitingCsvUrl(rapport.id)} style={{ ...btnGrijs, flex: 1, textAlign: 'center', textDecoration: 'none', color: '#111' }}>CSV-export</a>}
+          {rapport.id && <button onClick={() => void csv(rapport.id as string, rapport.boekdatum ?? 'dag')} style={{ ...btnGrijs, flex: 1 }}>CSV-export</button>}
         </div>
       </div>
     </div>

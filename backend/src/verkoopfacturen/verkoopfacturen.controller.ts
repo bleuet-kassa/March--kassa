@@ -8,12 +8,14 @@ export class VerkoopfacturenController {
   constructor(private readonly facturen: VerkoopfacturenService) {}
 
   // GET /verkoopfacturen -> lijst met betaal- en Scrada-status
+  @Recht('boekhouding')
   @Get()
   lijst() {
     return this.facturen.lijst();
   }
 
   // GET /verkoopfacturen/overzicht -> aantallen (openstaand, te versturen, tickets zonder factuur)
+  @Recht('boekhouding')
   @Get('overzicht')
   overzicht() {
     return this.facturen.overzicht();
@@ -95,6 +97,7 @@ export class VerkoopfacturenController {
   }
 
   // GET /verkoopfacturen/te-factureren -> per klant/bedrijf de open aankopen die nog in geen factuur zitten
+  @Recht('boekhouding')
   @Get('te-factureren')
   teFactureren() {
     return this.facturen.teFactureren();
@@ -117,6 +120,7 @@ export class VerkoopfacturenController {
   }
 
   // GET/PUT /verkoopfacturen/instellingen -> prefix nummering, verkoopdagboek in Scrada, vervaldagen
+  @Recht('boekhouding')
   @Get('instellingen')
   instellingen() {
     return this.facturen.instellingen();
@@ -128,6 +132,7 @@ export class VerkoopfacturenController {
   }
 
   // GET /verkoopfacturen/:id -> detail + de Scrada-payload (verstuurt niets)
+  @Recht('rekeningen', 'boekhouding')
   @Get(':id')
   detail(@Param('id') id: string) {
     return this.facturen.detail(id);

@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { Betaalwijze } from '@prisma/client';
 import { SalesService, AfrekenInput } from './sales.service';
-import { Rollen } from '../auth/auth.guard';
+import { Recht, Rollen } from '../auth/auth.guard';
 
 @Controller('verkopen')
 export class SalesController {
@@ -14,6 +14,7 @@ export class SalesController {
   }
 
   // GET /verkopen?datum=YYYY-MM-DD  -> recente verkopen (voor herafdrukken)
+  @Recht('verkopen')
   @Get()
   recente(@Query('datum') datum?: string) {
     return this.sales.recente(datum);

@@ -1,31 +1,45 @@
-import { Body, Controller, Get, Header, Param, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Post, Query, Req } from '@nestjs/common';
 import { DagafsluitingService } from './dagafsluiting.service';
 import { Publiek, Recht } from '../auth/auth.guard';
 import { authSecret, verifyToken } from '../common/token';
 
+// Dagtotalen en het register zijn omzet: enkel voor wie de toegang "dagafsluiting" heeft. De kassa
+// zelf gebruikt enkel de aanvraag-routes (geen bedragen).
 @Controller('dagafsluiting')
 export class DagafsluitingController {
   constructor(private readonly dag: DagafsluitingService) {}
 
   // GET /dagafsluiting/overzicht -> voorbeeld dagontvangsten-rapport (sluit niets af)
+  @Recht('dagafsluiting')
   @Get('overzicht')
   overzicht() {
     return this.dag.overzicht();
   }
 
-  // GET /dagafsluiting -> eerdere afsluitingen (geschiedenis)
+  // GET /dagafsluiting[?maand=JJJJ-MM] -> eerdere afsluitingen (geschiedenis), of die van één maand
+  @Recht('dagafsluiting')
   @Get()
-  geschiedenis() {
-    return this.dag.geschiedenis();
+  geschiedenis(@Query('maand') maand?: string) {
+    return this.dag.geschiedenis(maand || undefined);
+  }
+
+  // GET /dagafsluiting/maanden -> de maanden met afsluitingen (keuzelijst in het register).
+  // Vóór de :id-route, anders vangt die "maanden" op.
+  @Recht('dagafsluiting')
+  @Get('maanden')
+  maanden() {
+    return this.dag.maanden();
   }
 
   // GET /dagafsluiting/:id -> volledig rapport van een bewaarde afsluiting
+  @Recht('dagafsluiting')
   @Get(':id')
   rapport(@Param('id') id: string) {
     return this.dag.rapport(id);
   }
 
   // GET /dagafsluiting/:id/csv -> CSV-export (manuele controle/boekhouder)
+  @Recht('dagafsluiting')
   @Get(':id/csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="dagontvangsten.csv"')

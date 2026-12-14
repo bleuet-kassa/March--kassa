@@ -3,6 +3,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ConflictException,
 } from '@nestjs/common';
 import { Betaalwijze, GebruikerRol, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
@@ -14,8 +15,10 @@ import { volgendCadeaubonnummer } from '../common/cadeaubonnummer';
 const CASH_LIMIET = 3000;
 
 // Eén verkoopregel zoals de kassa ze aanlevert: enkel wat + hoeveel.
-// De server bepaalt zelf prijs en BTW (nooit vertrouwen op de client).
-export type AfrekenLijn = { productId: string; aantal: number; kortingPct?: number; bedrag?: number };
+// De server bepaalt zelf prijs en BTW (nooit vertrouwen op de client). prijs = de stukprijs die
+// de kassa toonde: verschilt die van de prijs nu, dan wordt er niet afgerekend (409
+// PRIJS_GEWIJZIGD) en ziet de kassier eerst de nieuwe prijs. Nooit gebruikt om aan te rekenen.
+export type AfrekenLijn = { productId: string; aantal: number; kortingPct?: number; bedrag?: number; prijs?: number };
 
 export type AfrekenInput = {
   lijnen: AfrekenLijn[];
@@ -117,6 +120,7 @@ export class SalesService {
     let totaalCent = 0;
     // Verkochte cadeaubonnen (bedrag in centen, één per stuk): komen met een nummer in het register.
     const teMakenBonnen: number[] = [];
+    const gewijzigdePrijzen: { productId: string; naam: string; was: number; nu: number }[] = [];
     const lijnData = lijnen.map((l) => {
       const product = perId.get(l.productId);
       if (!product) {
@@ -150,6 +154,10 @@ export class SalesService {
       //  - weegproduct: op 5 cent, maar op het gewogen lijntotaal (zie hieronder)
       if (aanKassa && isCadeaubon) stukCent = naarBoven(stukCent, 100);
       else if (aanKassa && !isKg && !isStatiegeld) stukCent = naarBoven(stukCent, 5);
+      // De kassa toonde een andere stukprijs (intussen gewijzigd): eerst tonen, niet aanrekenen.
+      if (aanKassa && !vrij && vast == null && l.prijs != null && Number.isFinite(Number(l.prijs)) && naarCent(Number(l.prijs)) !== stukCent) {
+        gewijzigdePrijzen.push({ productId: product.id, naam: product.naam, was: Number(l.prijs), nu: naarEuro(stukCent) });
+      }
       const aantal = l.aantal; // bedrag is de stukprijs; aantal telt (ook bij diversen)
       // Verkochte cadeaubon: per stuk één bon met een eigen nummer. Een retour (negatief aantal)
       // maakt geen bon; een bon laten vervallen gebeurt in het cadeaubonregister.
@@ -182,6 +190,15 @@ export class SalesService {
         btwBedrag: new Prisma.Decimal(naarEuro(btwCent)),
       };
     });
+
+    if (gewijzigdePrijzen.length) {
+      const euroNl = (n: number) => `€ ${n.toFixed(2).replace('.', ',')}`;
+      const uniek = [...new Map(gewijzigdePrijzen.map((g) => [g.productId, g])).values()];
+      throw new ConflictException({
+        code: 'PRIJS_GEWIJZIGD',
+        message: `De prijs is intussen gewijzigd: ${uniek.slice(0, 3).map((g) => `${g.naam} ${euroNl(g.was)} → ${euroNl(g.nu)}`).join(', ')}${uniek.length > 3 ? ` en nog ${uniek.length - 3}` : ''}. Er is niets afgerekend.`,
+      });
+    }
 
     const totaal = naarEuro(totaalCent);
 

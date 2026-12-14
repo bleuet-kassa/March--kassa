@@ -655,6 +655,9 @@ export class DagafsluitingService {
       orderBy: { datum: 'asc' },
     })) as VerkoopVol[];
     const kop = ['Datum', 'Ticket/Factuur', 'Type', 'Klant', 'BTW-nr', 'Betaalwijze', 'Excl. BTW', 'BTW', 'Incl. BTW'];
+    // Een naam die met = + - of @ begint, zou Excel als formule uitvoeren (een webshopklant kiest
+    // zijn naam zelf): een aanhalingsteken ervoor maakt er gewone tekst van.
+    const tekst = (s: string) => (/^[=+\-@\t\r]/.test(s) ? `'${s}` : s);
     const rijen = verkopen.map((v) => {
       const { incl, btw } = this.lijnBedragen(v);
       const factuur = !!v.klant?.btwNummer;
@@ -662,8 +665,8 @@ export class DagafsluitingService {
         v.datum.toISOString(),
         v.scradaRef || v.id,
         factuur ? 'Factuur (B2B)' : v.kanaal === 'WEBSHOP' ? 'Webshop' : 'Kasticket',
-        v.klant?.naam ?? 'Particulier',
-        v.klant?.btwNummer ?? '',
+        tekst(v.klant?.naam ?? 'Particulier'),
+        tekst(v.klant?.btwNummer ?? ''),
         v.betaalwijze ?? '',
         r2(incl - btw).toFixed(2),
         r2(btw).toFixed(2),
@@ -673,14 +676,38 @@ export class DagafsluitingService {
     return [kop, ...rijen].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
   }
 
-  async geschiedenis() {
+  // Het register: zonder maand de laatste afsluitingen (ruim 4 maanden), met een maand (JJJJ-MM)
+  // alle afsluitingen van die maand (volgens de kassadag), nieuwste eerst.
+  async geschiedenis(maand?: string) {
+    if (maand !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(maand))) throw new BadRequestException('Geef een maand (JJJJ-MM).');
     const rows = await this.prisma.dagafsluiting.findMany({
       orderBy: { tot: 'desc' },
-      take: 130, // ruim 4 maanden, zodat de maandtotalen in het register volledig zijn
+      // Een maand: alles wat vanaf die maand afgesloten werd (een vergeten dag kan pas later
+      // afgesloten zijn; de kassadag ligt nooit na het afsluiten), dan precies op de kassadag filteren.
+      where: maand ? { tot: { gte: new Date(Date.parse(`${maand}-01T00:00:00Z`) - 2 * 86400000) } } : undefined,
+      take: maand ? undefined : 130,
       select: { id: true, volgnummer: true, vanaf: true, tot: true, boekdatum: true, totaal: true, facturenTotaal: true, aantalVerkopen: true },
     });
     // boekdatum = de kassadag (afsluiten na middernacht hoort nog bij de vorige dag).
     // totaal = dagontvangsten + bedrijfsfacturen van die dag (voor het register/maandtotaal).
-    return rows.map((r) => ({ ...r, boekdatum: boekdatumVan(r), dagontvangsten: Number(r.totaal), facturenTotaal: Number(r.facturenTotaal ?? 0), totaal: r2(Number(r.totaal) + Number(r.facturenTotaal ?? 0)) }));
+    const lijst = rows.map((r) => ({ ...r, boekdatum: boekdatumVan(r), dagontvangsten: Number(r.totaal), facturenTotaal: Number(r.facturenTotaal ?? 0), totaal: r2(Number(r.totaal) + Number(r.facturenTotaal ?? 0)) }));
+    return maand ? lijst.filter((r) => r.boekdatum.slice(0, 7) === maand) : lijst;
+  }
+
+  // De maanden met afsluitingen (voor de keuzelijst in het register), nieuwste eerst, met het
+  // aantal dagen en het maandtotaal (dagontvangsten + bedrijfsfacturen, zoals in het register).
+  async maanden() {
+    const rows = await this.prisma.dagafsluiting.findMany({
+      select: { vanaf: true, tot: true, boekdatum: true, totaal: true, facturenTotaal: true },
+    });
+    const per = new Map<string, { maand: string; aantal: number; totaal: number }>();
+    for (const r of rows) {
+      const m = boekdatumVan(r).slice(0, 7);
+      const x = per.get(m) ?? { maand: m, aantal: 0, totaal: 0 };
+      x.aantal++;
+      x.totaal = r2(x.totaal + Number(r.totaal) + Number(r.facturenTotaal ?? 0));
+      per.set(m, x);
+    }
+    return [...per.values()].sort((a, b) => b.maand.localeCompare(a.maand));
   }
 }
