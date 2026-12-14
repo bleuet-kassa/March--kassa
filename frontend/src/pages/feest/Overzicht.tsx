@@ -1,13 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 import { downloadExcel, feest, type Bestelling, type VerdeelRij } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, Label, plusDagen, rij, StatusLabel, stil, useActie, vandaag,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, Label, plusDagen, rij, StatusLabel, stil, useActie, vandaag, wachtOpGeld,
 } from './basis';
 
 // Overzicht: wie bestelde wat, wat is betaald en wanneer wordt het afgehaald.
 const FILTERS: [string, string, (b: Bestelling) => boolean][] = [
   ['ALLES', 'Alles', (b) => b.status !== 'GEANNULEERD'],
   ['SALDO', 'Nog te betalen', (b) => b.status !== 'GEANNULEERD' && b.saldo > 0],
+  ['OVERSCHRIJVING', 'Wacht op overschrijving', wachtOpGeld],
   ['BEVESTIGEN', 'Nog te bevestigen', (b) => teBevestigen(b)],
   ['KIEST', 'Klant kiest nog', klantKiest],
   ['ZONDER', 'Zonder dag of uur', (b) => b.status !== 'GEANNULEERD' && b.status !== 'AFGEHAALD' && (!b.afhaalDag || !b.afhaalTijd)],

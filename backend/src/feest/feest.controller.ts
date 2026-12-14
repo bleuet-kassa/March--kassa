@@ -74,6 +74,9 @@ export class FeestController {
   @Delete(':id/betalingen/:bid')
   wisBetaling(@Req() req: any, @Param('id') id: string, @Param('bid') bid: string) { return this.feest.wisBetaling(id, bid, wie(req)); }
 
+  // Komt er een betaalverzoek (overschrijving met QR-code) in het bericht naar deze klant?
+  @Post(':id/betaalvraag')
+  betaalvraag(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.feest.zetBetaalvraag(id, body?.aan === true, wie(req)); }
   @Get(':id/bevestiging')
   bevestiging(@Param('id') id: string) { return this.feest.bevestiging(id); }
   @Post(':id/mail')

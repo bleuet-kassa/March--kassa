@@ -1,3 +1,4 @@
+import { ibanTekst, type Betaalverzoek } from './betaalverzoek';
 import { dagLang, euro, getal, internationaal, mailAdresVoorLink, plusMinuten, uurTekst } from './regels';
 
 // De bevestiging voor de klant: als mail (html en tekst) en als kort bericht voor WhatsApp, sms
@@ -21,6 +22,7 @@ export type BevestigGegevens = {
   wijzigDagen: number;
   lijnen: { naam: string; aantal: number; eenheid: string; prijs: number; totaal: number; geschat: boolean }[];
   totaal: number; betaald: number; saldo: number; geschat: boolean;
+  betaal: Betaalverzoek | null; // vraag om het saldo over te schrijven
   voorstellen: Voorstel[];
   uiterste: string | null; // tot en met deze dag kan de klant wijzigen of bijbestellen
 };
@@ -57,9 +59,12 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
   const ongeveer = b.geschat ? 'ongeveer ' : '';
   const betaalRegels: [string, string, boolean][] = [['Totaal', `${ongeveer}${euro(b.totaal)}`, false]];
   if (b.betaald > 0) betaalRegels.push([b.saldo > 0 ? 'Voorschot betaald' : 'Betaald', euro(b.betaald), false]);
-  if (b.saldo > 0) betaalRegels.push(['Nog te betalen bij de afhaling', `${ongeveer}${euro(b.saldo)}`, true]);
+  if (b.saldo > 0) betaalRegels.push([b.betaal ? 'Nog te betalen' : 'Nog te betalen bij de afhaling', `${ongeveer}${euro(b.saldo)}`, true]);
   else if (b.saldo < 0) betaalRegels.push(['Krijg je van ons terug', euro(-b.saldo), true]);
   else betaalRegels.push(['Nog te betalen', 'niets, alles is betaald', true]);
+  const bet = b.betaal;
+  const gegevens: [string, string][] = bet ? [['Bedrag', euro(bet.bedrag)], ['Rekeningnummer', ibanTekst(bet.iban)], ['Op naam van', bet.houder], ['Mededeling', bet.mededeling]] : [];
+  const betaalTot = bet ? `Schrijf over ${bet.uiterste ? `ten laatste op ${dagLang(bet.uiterste)}` : 'ten laatste twee werkdagen voor je afhaling'}. Lukt dat niet, dan betaal je gewoon bij de afhaling.` : '';
   const gewicht = b.geschat ? 'We wegen de artikels per kilo bij het klaarmaken. Daardoor kan het bedrag nog licht wijzigen.' : '';
   const allergie = b.allergieen ? `Je gaf dit door over allergieën: ${b.allergieen}` : 'Heeft iemand een allergie? Laat het ons dan zeker weten.';
   const bereik = [zaak.telefoon ? `bel ${zaak.telefoon}` : ''].filter(Boolean);
@@ -91,6 +96,16 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
     ...b.lijnen.map((l) => `<tr><td style="${cel};white-space:nowrap">${esc(aantalTekst(l))}${l.eenheid === 'KG' ? '' : ' ×'}</td><td style="${cel}">${esc(l.naam)}</td><td align="right" style="${cel};white-space:nowrap">${euro(l.totaal)}</td></tr>`),
     ...betaalRegels.map(([k, v, vet]) => `<tr><td colspan="2" style="padding:6px 8px">${vet ? `<b>${esc(k)}</b>` : esc(k)}</td><td align="right" style="padding:6px 8px;white-space:nowrap">${vet ? `<b>${esc(v)}</b>` : esc(v)}</td></tr>`),
     `</table>`,
+    ...(bet ? [
+      `<div style="border:1px solid #bfd0e6;border-radius:8px;padding:14px 16px;margin:18px 0">`,
+      `<div style="font-family:Georgia,serif;font-size:20px;color:${BLAUW};margin-bottom:8px">Betalen met een overschrijving</div>`,
+      `<table cellpadding="0" cellspacing="0" style="font-size:15px">`,
+      ...gegevens.map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#4b5563;vertical-align:top">${esc(k)}</td><td style="padding:3px 0;font-weight:bold">${esc(v)}</td></tr>`),
+      `</table>`,
+      `<table cellpadding="0" cellspacing="0" style="margin-top:10px"><tr><td width="${bet.maat}" style="padding-right:12px"><img src="${esc(bet.qr)}" width="${bet.maat}" height="${bet.maat}" alt="QR-code om te betalen" style="display:block"></td><td style="font-size:14px;color:#4b5563;vertical-align:middle">Scan deze code met de app van je bank. Dan is alles al ingevuld.</td></tr></table>`,
+      `<p style="margin:10px 0 0;font-size:14px">${esc(betaalTot)}</p>`,
+      `</div>`,
+    ] : []),
     gewicht ? `<p style="font-size:13px;color:#4b5563">${esc(gewicht)}</p>` : '',
     `<p style="font-size:14px">${esc(allergie)}</p>`,
     ...(toonVoorstellen ? [
@@ -120,6 +135,7 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
     'Breng je ordernummer mee.', '',
     ...b.lijnen.map((l) => `- ${aantalTekst(l)}${l.eenheid === 'KG' ? '' : ' x'} ${l.naam}: ${euro(l.totaal)}`),
     ...betaalRegels.map(([k, v]) => `${k}: ${v}`),
+    ...(bet ? ['', 'Betalen met een overschrijving:', ...gegevens.map(([k, v]) => `${k}: ${v}`), betaalTot] : []),
     ...(gewicht ? ['', gewicht] : []),
     '', allergie,
     ...(toonVoorstellen ? [

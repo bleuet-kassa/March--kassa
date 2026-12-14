@@ -14,6 +14,7 @@ export type Bestelling = {
   origineel: string | null; herkomst: string; afhaalDag: string | null; afhaalTijd: string | null; status: Status; versie: number;
   bevestigdOp: string | null; bevestigdVia: string | null; bevestigingVerouderd: boolean; mailFout: string | null;
   keuzeGevraagdOp: string | null; keuzeGevraagdVia: string | null; // de klant kreeg de link om zelf een uur te kiezen
+  betaalVraag: boolean; betaalGevraagdOp: string | null; // vraag om het saldo over te schrijven: komt in het bericht, en wanneer laatst verstuurd
   afgehaaldOp: string | null;
   aangemaaktDoor: string | null; gewijzigdDoor: string | null; createdAt: string; updatedAt: string;
   lijnen: Lijn[]; betalingen: Betaling[]; totaal: number; betaald: number; saldo: number; betaalstatus: 'OPEN' | 'VOORSCHOT' | 'BETAALD' | 'TE_VEEL' | 'TERUG';
@@ -31,10 +32,10 @@ export type Ticket = {
   lijnen: { productId: string; naam: string; aantal: number; eenheid: string; prijs: number }[]; gekoppeld: number; bestellingen: string[]; zelfdeBedrag?: boolean;
 };
 export type Extra = { id: string; productId: string | null; titel: string; perPersoon: boolean; groep: string; inMail: boolean; trefwoord: string | null };
-export type Instellingen = { naam: string; adres: string; plaats: string; telefoon: string; email: string; slotMinuten: number; maxPerSlot: number; wijzigDagen: number; extras: Extra[]; nieuw?: boolean };
+export type Instellingen = { naam: string; adres: string; plaats: string; telefoon: string; email: string; iban: string; houder: string; slotMinuten: number; maxPerSlot: number; wijzigDagen: number; extras: Extra[]; nieuw?: boolean };
 export type Bevestiging = { onderwerp: string; html: string; tekst: string; kort: string; whatsapp: string | null; sms: string | null; mailto: string | null };
 // keuze = er is nog geen uur: het bericht vraagt de klant om zelf te kiezen, uit deze dagen.
-export type BevestigStand = { problemen: string[]; bevestiging: Bevestiging | null; keuze: { vasteDag: boolean; van: string; tot: string } | null; mailAan: boolean };
+export type BevestigStand = { problemen: string[]; bevestiging: Bevestiging | null; keuze: { vasteDag: boolean; van: string; tot: string } | null; betaal: { kan: boolean; reden: string | null }; mailAan: boolean };
 export type VerdeelRij = { id: string; nummer: string; naam: string; tijd: string | null; klantKiest: boolean };
 export type Keuken = {
   van: string; tot: string; bestellingen: number; personen: number;
@@ -64,6 +65,7 @@ export const feest = {
   bevestiging: (id: string) => roep<BevestigStand>('GET', `/${q(id)}/bevestiging`),
   mail: (id: string) => roep<Bestelling>('POST', `/${q(id)}/mail`),
   testMail: (id: string, naar: string) => roep<{ ok: true }>('POST', `/${q(id)}/testmail`, { naar }),
+  betaalvraag: (id: string, aan: boolean) => roep<Bestelling>('POST', `/${q(id)}/betaalvraag`, { aan }),
   bevestigd: (id: string, via: string, vraag: boolean) => roep<Bestelling>('POST', `/${q(id)}/bevestigd`, { via, vraag }),
   instellingen: () => roep<Instellingen>('GET', '/instellingen'),
   zetInstellingen: (i: Instellingen) => roep<Instellingen>('PUT', '/instellingen', i),

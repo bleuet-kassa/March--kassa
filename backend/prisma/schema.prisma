@@ -1034,6 +1034,9 @@ model Feestbestelling {
   keuzeCode        String?   @unique // geheim: wie de link heeft, kan voor deze bestelling kiezen
   keuzeGevraagdOp  DateTime? // wanneer de klant de link laatst kreeg
   keuzeGevraagdVia String?   // MAIL | MAILPROGRAMMA | WHATSAPP | SMS
+  // Vraag om het saldo over te schrijven. Boekt niets: het geld wordt pas een verkoop bij het innen.
+  betaalVraag      Boolean   @default(false) // staat in het bericht naar de klant
+  betaalGevraagdOp DateTime? // wanneer de klant ze laatst kreeg
   afgehaaldOp     DateTime?
   versie      Int      @default(0) // twee mensen tegelijk aan dezelfde bestelling: de tweede krijgt een melding
   aangemaaktDoor String?

@@ -37,6 +37,8 @@ export const WIJZEN: [string, string][] = [['BANCONTACT', 'Bancontact'], ['CASH'
 export const VIA: Record<string, string> = { MAIL: 'mail', MAILPROGRAMMA: 'mail', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon', KLANT: 'de link' };
 // De klant heeft de link om zelf een uur te kiezen, maar koos nog niet.
 export const klantKiest = (b: Bestelling) => !b.afhaalTijd && !!b.keuzeGevraagdOp && !(b.bevestigdOp && b.bevestigdOp > b.keuzeGevraagdOp) && !['GEANNULEERD', 'AFGEHAALD'].includes(b.status);
+// De klant kreeg de vraag om over te schrijven en er staat nog een saldo open.
+export const wachtOpGeld = (b: Bestelling) => !!b.betaalGevraagdOp && b.saldo > 0 && b.status !== 'GEANNULEERD';
 
 // --- Kleine labels -----------------------------------------------------------------------------
 const KLEUR: Record<string, [string, string]> = { groen: ['#dcfce7', '#166534'], oranje: ['#ffedd5', '#9a3412'], rood: ['#fee2e2', '#991b1b'], grijs: ['#f3f4f6', '#374151'], blauw: ['#dbeafe', '#1e40af'] };

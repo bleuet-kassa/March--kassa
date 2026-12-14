@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Ticket as KassaTicketData } from '../../api/client';
 import { TicketWeergave } from '../Kassa';
 import { feest, type Bestelling } from './api';
-import { ActieMelding, btnGrijs, btnGroen, chip, euro, inp, lab, leesGetal, rij, sleutel, stil, useActie, WIJZEN } from './basis';
+import { ActieMelding, btnGrijs, btnGroen, chip, euro, inp, lab, leesGetal, rij, sleutel, stil, useActie, wachtOpGeld, WIJZEN } from './basis';
 
 // Een voorschot, saldo of terugbetaling echt in de kassa inslaan. De server maakt de kassaverkoop
 // en haalt er af wat al eerder in de kassa kwam; hier kies je enkel het bedrag en hoe er betaald wordt.
@@ -63,6 +63,7 @@ export function Innen({ b, betaling, meegeven = false, vast = false, klaar, slui
   return (
     <div style={{ background: '#f0f7ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 12, marginTop: 8 }}>
       <div style={{ fontSize: 17, marginBottom: 8 }}>{terug ? <>Terugbetalen via de kassa: <b>{euro(-heel)}</b></> : <>In de kassa inslaan: <b>{deel ? (bedrag > 0 ? euro(bedrag) : '…') : euro(heel)}</b></>}</div>
+      {!betaling && !terug && wachtOpGeld(b) && <p style={{ margin: '0 0 10px', color: '#9a3412' }}>Deze klant kreeg de vraag om over te schrijven. Kijk eerst op de rekening of het geld er al is. Zo ja, kies dan Overschrijving.</p>}
       {!vast && !betaling && !terug && (
         <div style={{ ...rij, marginBottom: 10 }}>
           <button type="button" onClick={() => setDeel(false)} style={chip(!deel)}>Alles ({euro(heel)})</button>

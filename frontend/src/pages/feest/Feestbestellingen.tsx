@@ -24,6 +24,7 @@ export function Feestbestellingen() {
   const [extras, setExtras] = useState<Extra[]>([]);
   const [mailAan, setMailAan] = useState(false);
   const [adresOntbreekt, setAdresOntbreekt] = useState(false);
+  const [rekening, setRekening] = useState(false); // rekeningnummer ingevuld: betaalverzoek mogelijk
   const [fout, setFout] = useState('');
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [net, setNet] = useState<Bestelling | null>(null); // net gemaakt uit een kassaticket: het nummer nog tonen
@@ -36,7 +37,7 @@ export function Feestbestellingen() {
   const laadMail = useCallback(() => { feest.mailStatus().then((m) => setMailAan(m.geconfigureerd)).catch(() => undefined); }, []);
   useEffect(() => {
     void laad();
-    feest.instellingen().then((i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); }).catch(() => undefined);
+    feest.instellingen().then((i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); setRekening(!!i.iban); }).catch(() => undefined);
     laadMail();
   }, [laad, laadMail]);
   // Een collega kan intussen iets gewijzigd hebben: verversen bij terugkeer naar het overzicht.
@@ -71,14 +72,14 @@ export function Feestbestellingen() {
       ) : id ? (
         <Detail key={id} id={id} extras={extras} veranderd={vervang} terug={() => ga(tab)} wijzigen={(b) => { vervang(b); ga(tab, b.id, true); }} />
       ) : tab === 'nieuw' ? (
-        <Formulier key={ticket?.id ?? 'nieuw'} ticket={ticket} alle={alle ?? []} bekijk={(b) => ga('overzicht', b)} sluit={() => ga('overzicht')} bewaard={(b, volgende) => { vervang(b); if (volgende) { if (ticket) { setTicket(null); setNet(b); ga('tickets'); } } else { setTicket(null); ga('overzicht', b.id); } }} />
+        <Formulier key={ticket?.id ?? 'nieuw'} ticket={ticket} alle={alle ?? []} mailAan={mailAan} rekening={rekening} bekijk={(b) => ga('overzicht', b)} sluit={() => ga('overzicht')} bewaard={(b, volgende) => { vervang(b); if (volgende) { if (ticket) { setTicket(null); setNet(b); ga('tickets'); } } else { setTicket(null); ga('overzicht', b.id); } }} />
       ) : tab === 'tickets' ? (
         <>
           {net && <div role="status" style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: 10, padding: 14, marginBottom: 12 }}>Bewaard. Schrijf dit nummer op het papier van {net.naam}:<div style={{ fontSize: 40, fontWeight: 800, color: BLAUW, lineHeight: 1.2 }}>{net.nummer}</div></div>}
           <Tickets maakVan={(t) => { setTicket(t); setNet(null); ga('nieuw'); }} />
         </>
       ) : tab === 'instellingen' ? (
-        <Instellen isAdmin={isAdmin} mailGewijzigd={laadMail} bewaard={(i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); }} />
+        <Instellen isAdmin={isAdmin} mailGewijzigd={laadMail} bewaard={(i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); setRekening(!!i.iban); }} />
       ) : !alle ? (!fout && <p>Laden…</p>)
         : tab === 'afhalen' ? <Afhalen alle={alle} vervang={vervang} open={open} herlaad={laad} />
         : tab === 'keuken' ? <Keuken alle={alle} open={open} />

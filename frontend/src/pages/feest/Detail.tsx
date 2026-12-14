@@ -3,7 +3,7 @@ import { getTicket, type Ticket as KassaTicketData } from '../../api/client';
 import { Innen, KassaTicket } from './Innen';
 import { feest, type Artikel, type Bestelling, type Betaling, type BevestigStand, type Extra } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, WIJZEN,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, wachtOpGeld, WIJZEN,
 } from './basis';
 
 // Eén bestelling: gegevens, betalingen met saldo, extra's bijverkopen, bevestigen en afhalen.
@@ -214,7 +214,7 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
   const actie = useActie();
   const { setFout } = actie;
   // Na elke wijziging (ook een betaling of een extra) klopt het voorbeeld weer.
-  const stand = `${b.versie}|${b.betaald}|${b.totaal}|${b.bevestigdOp}|${b.keuzeGevraagdOp}`;
+  const stand = `${b.versie}|${b.betaald}|${b.totaal}|${b.bevestigdOp}|${b.keuzeGevraagdOp}|${b.betaalVraag}`;
   useEffect(() => {
     let weg = false;
     feest.bevestiging(b.id).then((d) => { if (!weg) setData(d); }).catch((e) => { if (!weg) setFout(e instanceof Error ? e.message : 'Laden mislukt'); });
@@ -233,6 +233,13 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
       </div>
       {keuze && <p style={{ margin: '0 0 10px' }}>Er is nog geen uur. De klant krijgt een persoonlijke link en ziet enkel de vrije uren, {keuze.vasteDag ? `op ${dagLang(keuze.van)}` : `op alle open dagen van ${dagKort(keuze.van)} tot ${dagKort(keuze.tot)}. Ligt de dag al vast, vul die dan eerst in bij Wijzigen`}.</p>}
       {data?.problemen.map((p) => <div key={p} style={{ color: '#9a3412' }}>{p}</div>)}
+      {data && b.saldo > 0 && (
+        <div style={{ margin: '0 0 10px' }}>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}><input type="checkbox" checked={b.betaalVraag} disabled={actie.bezig || (!b.betaalVraag && !data.betaal.kan)} onChange={(e) => { const aan = e.target.checked; void actie.doe(async () => { neem(await feest.betaalvraag(b.id, aan)); }); }} />Betaalverzoek van {euro(b.saldo)} in het bericht (overschrijving met QR-code)</label>
+          {data.betaal.reden && <div style={{ ...stil, color: b.betaalVraag ? '#9a3412' : '#6b7280' }}>{b.betaalVraag ? 'Komt er nu niet in. ' : ''}{data.betaal.reden}</div>}
+          {b.betaalGevraagdOp && <div style={stil}>De klant kreeg het betaalverzoek op {momentTekst(b.betaalGevraagdOp)}. Is het geld er, kies dan hierboven Innen in de kassa en Overschrijving.</div>}
+        </div>
+      )}
       <ActieMelding actie={actie} />
       {v && (
         <>
@@ -279,5 +286,5 @@ export function bon(b: Bestelling): string {
     <p style="font-size:17px"><b>${b.afhaalDag ? esc(dagLang(b.afhaalDag)) : 'geen dag'}${b.afhaalTijd ? ` om ${esc(b.afhaalTijd)}` : ''}</b>${b.personen ? ` · ${b.personen} personen` : ''}${b.telefoon ? ` · ${esc(b.telefoon)}` : ''}</p>
     ${b.allergieen ? `<p class="w" style="font-size:16px">Allergieën: ${esc(b.allergieen)}</p>` : ''}${b.opmerking ? `<p>Opmerking: ${esc(b.opmerking)}</p>` : ''}
     <table>${b.lijnen.map((l) => `<tr><td class="n">${esc(aantalTekst(l))}</td><td style="font-size:15px">${esc(l.naam)}${l.isExtra ? ' <b>(extra)</b>' : ''}</td><td class="r">${euro(l.totaal)}</td></tr>`).join('')}</table>
-    <p style="font-size:17px">Totaal ${euro(b.totaal)} · betaald ${euro(b.betaald)} · <b>${b.saldo > 0 ? `NOG TE BETALEN ${euro(b.saldo)}` : 'BETAALD'}</b></p>`;
+    <p style="font-size:17px">Totaal ${euro(b.totaal)} · betaald ${euro(b.betaald)} · <b>${b.saldo > 0 ? `NOG TE BETALEN ${euro(b.saldo)}` : 'BETAALD'}</b>${wachtOpGeld(b) ? '<br>Overschrijving gevraagd: kijk eerst op de rekening.' : ''}</p>`;
 }

@@ -12,11 +12,12 @@ type Form = {
   naam: string; telefoon: string; email: string; personen: string; herkomst: string; origineel: string; allergieen: string; opmerking: string;
   afhaalDag: string | null; afhaalTijd: string | null; lijnen: FormLijn[];
   betaal: 'NIET' | 'VOORSCHOT' | 'ALLES'; bedrag: string; wijze: string; inKassa: boolean; betaalDatum: string; ticket: { id: string; tekst: string } | null; sleutel: string;
+  betaalVraag: boolean; // het saldo laten overschrijven: vraag in het bericht
 };
 const CONCEPT = 'feest.concept';
 const leeg = (over?: Partial<Form>): Form => ({
   naam: '', telefoon: '', email: '', personen: '', herkomst: 'PAPIER', origineel: '', allergieen: '', opmerking: '', afhaalDag: null, afhaalTijd: null, lijnen: [],
-  betaal: 'NIET', bedrag: '', wijze: 'BANCONTACT', inKassa: true, betaalDatum: vandaag(), ticket: null, sleutel: sleutel(), ...over,
+  betaal: 'NIET', bedrag: '', wijze: 'BANCONTACT', inKassa: true, betaalDatum: vandaag(), ticket: null, sleutel: sleutel(), betaalVraag: false, ...over,
 });
 const vanBestelling = (b: Bestelling): Form => leeg({
   naam: b.naam, telefoon: b.telefoon ?? '', email: b.email ?? '', personen: b.personen ? String(b.personen) : '', herkomst: b.herkomst, origineel: b.origineel ?? '', allergieen: b.allergieen ?? '', opmerking: b.opmerking ?? '',
@@ -35,8 +36,9 @@ const heeftInhoud = (f: Form) => !!(f.naam || f.telefoon || f.email || f.origine
 const cijfers = (t: string | null) => { const c = String(t ?? '').replace(/\D/g, ''); return c.length >= 8 ? c.slice(-8) : ''; };
 const perPersoon = (naam: string) => /feestmenu|supplement|menu$/i.test(naam);
 
-export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
+export function Formulier({ bestaand, ticket, alle, mailAan = false, rekening = false, bewaard, bekijk, sluit }: {
   bestaand?: Bestelling; ticket?: Ticket | null; alle: Bestelling[];
+  mailAan?: boolean; rekening?: boolean; // de kassa kan mailen; het rekeningnummer is ingevuld
   bewaard: (b: Bestelling, volgende: boolean) => void; bekijk?: (id: string) => void; sluit: () => void;
 }) {
   const [f, setF] = useState<Form>(() => (bestaand ? vanBestelling(bestaand) : ticket ? vanTicket(ticket) : concept() ?? leeg()));
@@ -46,6 +48,7 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
   const [toonBericht, setToonBericht] = useState(!!f.origineel);
   const [zoekTicket, setZoekTicket] = useState(false);
   const [laatste, setLaatste] = useState<Bestelling | null>(null);
+  const [mail, setMail] = useState<{ goed: boolean; tekst: string } | null>(null); // hoe het met de mail afliep
   const bovenaan = useRef<HTMLFormElement>(null);
   const actie = useActie();
   const zet = (d: Partial<Form>) => setF((v) => ({ ...v, ...d }));
@@ -96,7 +99,10 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
     return alle.filter((b) => b.status !== 'GEANNULEERD' && ((n.length > 3 && b.naam.toLowerCase() === n) || (t && cijfers(b.telefoon) === t) || (m.length > 5 && b.email?.toLowerCase() === m))).slice(0, 4);
   }, [f.naam, f.telefoon, f.email, alle, bestaand]);
 
-  const bewaar = (volgende: boolean) => actie.doe(async (forceer) => {
+  // metMail: bewaren en meteen het bericht naar de klant sturen. Bewaren gaat altijd voor: lukt de
+  // mail niet, dan staat de bestelling er wel en zeggen we wat er misging.
+  const bewaar = (volgende: boolean, metMail = false) => actie.doe(async (forceer) => {
+    if (metMail && !f.email.trim()) throw new Error('Deze klant heeft nog geen e-mailadres. Vul het in, of kies Bewaar en volgende.');
     const data = {
       naam: f.naam, telefoon: f.telefoon, email: f.email, personen: f.personen.trim() ? Number(f.personen) : null, herkomst: f.herkomst, origineel: f.origineel, allergieen: f.allergieen, opmerking: f.opmerking,
       afhaalDag: f.afhaalDag, afhaalTijd: f.afhaalTijd, forceer,
@@ -106,9 +112,18 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
     if (bestaand) b = await feest.wijzig(bestaand.id, { ...data, versie: bestaand.versie });
     else {
       if (f.betaal === 'VOORSCHOT' && !(leesGetal(f.bedrag) > 0)) throw new Error('Geef het bedrag van het voorschot in.');
-      b = await feest.maak({ ...data, sleutel: f.sleutel, ...(f.betaal !== 'NIET' && betaald > 0 ? { betaling: { bedrag: betaald, wijze: f.wijze, inKassa: f.inKassa, datum: f.betaalDatum, verkoopId: f.ticket?.id ?? null, forceer } } : {}) });
+      b = await feest.maak({ ...data, betaalVraag: f.betaalVraag, sleutel: f.sleutel, ...(f.betaal !== 'NIET' && betaald > 0 ? { betaling: { bedrag: betaald, wijze: f.wijze, inKassa: f.inKassa, datum: f.betaalDatum, verkoopId: f.ticket?.id ?? null, forceer } } : {}) });
       try { sessionStorage.removeItem(CONCEPT); } catch { /* geen opslag */ }
-      setF(leeg({ herkomst: f.herkomst }));
+      let uitslag: { goed: boolean; tekst: string } | null = null;
+      if (metMail) {
+        const zonderUur = !b.afhaalTijd;
+        try {
+          b = await feest.mail(b.id);
+          uitslag = { goed: true, tekst: `De ${zonderUur ? 'mail om zelf een uur te kiezen' : 'bevestiging'} is vertrokken naar ${b.email}${b.betaalGevraagdOp ? ', met het betaalverzoek' : ''}.` };
+        } catch (e) { uitslag = { goed: false, tekst: `De bestelling is bewaard, maar de klant kreeg geen mail. ${e instanceof Error ? e.message : ''}`.trim() }; }
+      }
+      setMail(uitslag);
+      setF(leeg({ herkomst: f.herkomst, betaalVraag: f.betaalVraag }));
       setToonBericht(false); setZoekTicket(false);
       setLaatste(b);
       bovenaan.current?.scrollIntoView(); // op de telefoon staat het menu ertussen
@@ -133,7 +148,7 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
       <div style={{ ...rij, justifyContent: 'space-between', marginBottom: 10 }}>
         <h2 style={{ margin: 0 }}>{bestaand ? `${bestaand.nummer} wijzigen` : 'Nieuwe bestelling'}</h2>
         <div style={rij}>
-          {!bestaand && heeftInhoud(f) && <button type="button" onClick={() => { setF(leeg({ herkomst: f.herkomst })); actie.wis(); }} style={btnGrijs}>Formulier leegmaken</button>}
+          {!bestaand && heeftInhoud(f) && <button type="button" onClick={() => { setF(leeg({ herkomst: f.herkomst, betaalVraag: f.betaalVraag })); actie.wis(); }} style={btnGrijs}>Formulier leegmaken</button>}
           {bestaand && <button type="button" onClick={sluit} style={btnGrijs}>Niet wijzigen</button>}
         </div>
       </div>
@@ -143,7 +158,8 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
           <div>Bewaard. Schrijf dit nummer op het papier van {laatste.naam}:</div>
           <div style={{ fontSize: 40, fontWeight: 800, color: BLAUW, lineHeight: 1.2 }}>{laatste.nummer}</div>
           <div style={stil}>{laatste.afhaalDag ? `${dagKort(laatste.afhaalDag)}${laatste.afhaalTijd ? ` om ${laatste.afhaalTijd}` : ', nog geen uur'}` : 'Nog geen afhaaldag'} · {laatste.saldo > 0 ? `saldo ${euro(laatste.saldo)}` : 'alles betaald'}</div>
-          {bekijk && <button type="button" onClick={() => bekijk(laatste.id)} style={{ ...btnGrijs, marginTop: 8 }}>Openen en bevestigen</button>}
+          {mail && <div style={{ marginTop: 8, fontWeight: 600, color: mail.goed ? '#166534' : '#b91c1c', overflowWrap: 'anywhere' }}>{mail.tekst}</div>}
+          {bekijk && <button type="button" onClick={() => bekijk(laatste.id)} style={{ ...btnGrijs, marginTop: 8 }}>{mail?.goed ? 'Bestelling openen' : 'Openen en bevestigen'}</button>}
         </div>
       )}
 
@@ -230,6 +246,12 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
               {zoekTicket && !f.ticket && <TicketKiezer bedrag={betaald > 0 ? String(betaald) : ''} sluit={() => setZoekTicket(false)} kies={(t) => { zet({ ticket: { id: t.id, tekst: `${euro(t.totaal)} op ${momentTekst(t.datum)}` }, betaalDatum: t.dag, inKassa: true, ...(f.betaal === 'VOORSCHOT' && !f.bedrag ? { bedrag: t.totaal.toFixed(2).replace('.', ',') } : {}) }); setZoekTicket(false); }} />}
             </>
           )}
+          {saldo > 0 && rekening && (
+            <div style={{ marginTop: 12 }}>
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 15 }}><input type="checkbox" checked={f.betaalVraag} onChange={(e) => zet({ betaalVraag: e.target.checked })} />Betaalverzoek van {euro(saldo)} in het bericht naar de klant (overschrijving met QR-code)</label>
+              {f.betaalVraag && f.lijnen.some((l) => l.geschat) && <div style={{ ...stil, color: '#9a3412' }}>Er zitten artikels per kilo in. Het verzoek komt er pas in als het juiste gewicht ingevuld is.</div>}
+            </div>
+          )}
         </section>
       )}
 
@@ -249,7 +271,8 @@ export function Formulier({ bestaand, ticket, alle, bewaard, bekijk, sluit }: {
           </div>
           <div style={rij}>
             <button type="submit" disabled={actie.bezig} style={bestaand ? btnGroen : btnGrijs}>{actie.bezig ? 'Bewaren…' : bestaand ? 'Bewaar wijzigingen' : 'Bewaar en bekijk'}</button>
-            {!bestaand && <button type="button" disabled={actie.bezig} onClick={() => void bewaar(true)} style={btnBlauw}>Bewaar en volgende</button>}
+            {!bestaand && <button type="button" disabled={actie.bezig} onClick={() => void bewaar(true)} style={mailAan && f.email.trim() ? btnGrijs : btnBlauw}>Bewaar en volgende</button>}
+            {!bestaand && !ticket && mailAan && <button type="button" disabled={actie.bezig} onClick={() => void bewaar(true, true)} style={f.email.trim() ? btnGroen : btnGrijs}>Bewaar en mail de klant</button>}
           </div>
         </div>
       </div>

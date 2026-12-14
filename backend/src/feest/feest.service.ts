@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Betaalwijze, Prisma } from '@prisma/client';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import * as ExcelJS from 'exceljs';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
@@ -10,6 +10,7 @@ import { kassadag } from '../common/kassadag';
 import { betaalNaam } from '../common/betaalnaam';
 import { mcReden } from '../common/maaltijdcheque';
 import { maakBevestiging, type FeestExtra, type Voorstel } from './bevestiging';
+import { epcTekst, laatsteBetaaldag, leesIban, qrAfbeelding, type Betaalverzoek } from './betaalverzoek';
 import { btwCent, nogTeBoeken, perTarief, verdeelOverBtw, type KassaLijn } from './innen';
 import {
   CASH_LIMIET, cent, dagLang, EMAIL, euro, getal, GROEPEN, HERKOMSTEN, inhoudVan, isDatum, KASSA_WIJZEN, lijnCent, plusDagen, plusMinuten, saldoVan, slotTijden,
@@ -28,6 +29,7 @@ export type Wie = { id?: string | null; naam: string | null; rol: string | null 
 export type Tx = Prisma.TransactionClient;
 type Instellingen = {
   naam: string; adres: string; plaats: string; telefoon: string; email: string;
+  iban: string; houder: string; // waarop klanten het saldo kunnen overschrijven
   slotMinuten: number; maxPerSlot: number; wijzigDagen: number; extras: FeestExtra[];
 };
 export type Dag = { iso: string; open: boolean; van: string | null; tot: string | null; slotMinuten: number; maxPerSlot: number; aangepast: boolean };
@@ -59,6 +61,7 @@ const melding = (code: string, message: string, kanForceren: boolean) => new Con
 export class FeestService {
   private readonly log = new Logger(FeestService.name);
   private readonly mailtNu = new Set<string>(); // één server: wat nu verstuurd wordt
+  private readonly laatsteMail = new Map<string, { inhoud: string; op: number }>(); // tegen een dubbele klik
 
   constructor(private prisma: PrismaService, private mail: MailService, private sales: SalesService) {}
 
@@ -69,7 +72,7 @@ export class FeestService {
     const rij = await db.instelling.findUnique({ where: { sleutel: SLEUTEL } });
     const w = (rij ? JSON.parse(rij.waarde) : {}) as Partial<Instellingen>;
     return {
-      naam: w.naam ?? 'Marché', adres: w.adres ?? '', plaats: w.plaats ?? 'Traiteurafdeling', telefoon: w.telefoon ?? '', email: w.email ?? '',
+      naam: w.naam ?? 'Marché', adres: w.adres ?? '', plaats: w.plaats ?? 'Traiteurafdeling', telefoon: w.telefoon ?? '', email: w.email ?? '', iban: w.iban ?? '', houder: w.houder ?? '',
       slotMinuten: w.slotMinuten ?? 15, maxPerSlot: w.maxPerSlot ?? 6, wijzigDagen: w.wijzigDagen ?? 3,
       extras: w.extras ?? await this.standaardExtras(db), nieuw: !rij,
     };
@@ -99,6 +102,13 @@ export class FeestService {
     if (email && !EMAIL.test(email)) throw new BadRequestException('Geef een geldig mailadres.');
     // marche.eu (zonder accent) is van iemand anders: antwoorden van klanten zouden daar terechtkomen.
     if (/@marche\.eu$/i.test(email)) throw new BadRequestException('marche.eu zonder accent is niet van jullie: antwoorden van klanten zouden bij iemand anders toekomen. Gebruik marché.eu.');
+    // Een scherm dat nog van voor deze uitbreiding open staat, stuurt geen rekeningnummer mee: behouden.
+    const oud = input?.iban === undefined ? await this.instellingen() : null;
+    const ruwIban = oud ? oud.iban : String(input.iban ?? '').trim();
+    const iban = ruwIban ? leesIban(ruwIban) : '';
+    if (iban === null) throw new BadRequestException('Het rekeningnummer klopt niet. Kijk het cijfer voor cijfer na.');
+    const houder = oud ? oud.houder : tekst(input?.houder, 'De naam van de rekening', 70) ?? '';
+    if (iban && !houder) throw new BadRequestException('Geef ook de naam waarop de rekening staat.');
     if (!SLOT_OPTIES.includes(Number(input?.slotMinuten))) throw new BadRequestException(`Een tijdslot duurt ${SLOT_OPTIES.join(', ')} minuten.`);
     if (!Array.isArray(input?.extras) || input.extras.length > 60) throw new BadRequestException('De lijst met extra’s klopt niet.');
     const extras: FeestExtra[] = input.extras.map((e: any, i: number) => {
@@ -111,7 +121,7 @@ export class FeestService {
     });
     const nieuw: Instellingen = {
       naam: tekst(input?.naam, 'De naam', 80) ?? 'Marché', adres: tekst(input?.adres, 'Het adres', 200) ?? '', plaats: tekst(input?.plaats, 'De afhaalplaats', 120) ?? '',
-      telefoon: tekst(input?.telefoon, 'Het telefoonnummer', 40) ?? '', email,
+      telefoon: tekst(input?.telefoon, 'Het telefoonnummer', 40) ?? '', email, iban, houder,
       slotMinuten: Number(input.slotMinuten), maxPerSlot: heel(input?.maxPerSlot, 1, 200, 'Maximum per tijdslot'), wijzigDagen: heel(input?.wijzigDagen, 0, 30, 'Dagen vooraf'), extras,
     };
     const waarde = JSON.stringify(nieuw);
@@ -298,7 +308,7 @@ export class FeestService {
       id: b.id, nummer: b.nummer, naam: b.naam, telefoon: b.telefoon, email: b.email, personen: b.personen, allergieen: b.allergieen, opmerking: b.opmerking,
       origineel: b.origineel, herkomst: b.herkomst, afhaalDag: b.afhaalDag, afhaalTijd: b.afhaalTijd, status: b.status, versie: b.versie,
       bevestigdOp: b.bevestigdOp, bevestigdVia: b.bevestigdVia, bevestigingVerouderd: !!b.bevestigdOp && b.bevestigdInhoud !== inhoudVan(b), mailFout: b.mailFout,
-      keuzeGevraagdOp: b.keuzeGevraagdOp, keuzeGevraagdVia: b.keuzeGevraagdVia,
+      keuzeGevraagdOp: b.keuzeGevraagdOp, keuzeGevraagdVia: b.keuzeGevraagdVia, betaalVraag: b.betaalVraag, betaalGevraagdOp: b.betaalGevraagdOp,
       afgehaaldOp: b.afgehaaldOp, aangemaaktDoor: b.aangemaaktDoor, gewijzigdDoor: b.gewijzigdDoor, createdAt: b.createdAt, updatedAt: b.updatedAt,
       lijnen, betalingen, totaal: totaalCent / 100, betaald: betaaldCent / 100, saldo, betaalstatus, geschat: lijnen.some((l) => l.geschat),
       // Betaald, maar het ticket is niet aangeduid: nog na te kijken.
@@ -400,7 +410,7 @@ export class FeestService {
         const hoogste = await tx.feestbestelling.aggregate({ _max: { volgnummer: true } });
         const volgnummer = (hoogste._max.volgnummer ?? 0) + 1;
         const b = await tx.feestbestelling.create({
-          data: { ...velden, volgnummer, nummer: `F-${String(volgnummer).padStart(3, '0')}`, sleutel, aangemaaktDoor: wie.naam, gewijzigdDoor: wie.naam, lijnen: { create: lijnen }, ...(betaling ? { betalingen: { create: [betaling] } } : {}) },
+          data: { ...velden, betaalVraag: input?.betaalVraag === true, volgnummer, nummer: `F-${String(volgnummer).padStart(3, '0')}`, sleutel, aangemaaktDoor: wie.naam, gewijzigdDoor: wie.naam, lijnen: { create: lijnen }, ...(betaling ? { betalingen: { create: [betaling] } } : {}) },
         });
         await this.schrijf(tx, b.id, wie, `Bestelling ingegeven${betaling ? `, ${euro(Number(betaling.bedrag))} betaald` : ''}`);
         return b.id;
@@ -817,7 +827,8 @@ export class FeestService {
         : `Op ${dagLang(b.afhaalDag)} is geen tijdslot meer vrij. Kies een andere dag.`);
     }
     if (!inst.adres || !inst.telefoon) problemen.push('Vul eerst het adres en het telefoonnummer van de winkel in (tabblad Instellingen).');
-    if (problemen.length) return { inst, problemen, bevestiging: null, keuze: null };
+    const betaal = this.betaalverzoek(b, inst, buiten);
+    if (problemen.length) return { inst, problemen, bevestiging: null, keuze: null, betaal };
 
     const keuze = b.afhaalTijd ? null : { link: `${await this.keuzeLink(b)}${proef ? '?proef=1' : ''}`, tot: b.afhaalDag ? plusDagen(b.afhaalDag, -1) : null };
     const slotMinuten = b.afhaalDag ? (await this.dagen(b.afhaalDag, 1))[0].slotMinuten : inst.slotMinuten;
@@ -833,14 +844,42 @@ export class FeestService {
       });
     const bevestiging = maakBevestiging({
       nummer: b.nummer, naam: b.naam, telefoon: b.telefoon, email: b.email, personen: b.personen, allergieen: b.allergieen, afhaalDag: b.afhaalDag, afhaalTijd: b.afhaalTijd, slotMinuten, keuze, wijzigDagen: inst.wijzigDagen,
-      lijnen: buiten.lijnen, totaal: buiten.totaal, betaald: buiten.betaald, saldo: buiten.saldo, geschat: buiten.geschat, voorstellen, uiterste: b.afhaalDag ? await this.uiterste(b.afhaalDag, inst.wijzigDagen) : null,
+      lijnen: buiten.lijnen, totaal: buiten.totaal, betaald: buiten.betaald, saldo: buiten.saldo, geschat: buiten.geschat, betaal: b.betaalVraag ? betaal.verzoek : null, voorstellen, uiterste: b.afhaalDag ? await this.uiterste(b.afhaalDag, inst.wijzigDagen) : null,
     }, inst);
-    return { inst, problemen, bevestiging, keuze: keuze && { vasteDag: !!b.afhaalDag, van: vrij[0].iso, tot: vrij[vrij.length - 1].iso } };
+    return { inst, problemen, bevestiging, betaal, keuze: keuze && { vasteDag: !!b.afhaalDag, van: vrij[0].iso, tot: vrij[vrij.length - 1].iso } };
   }
 
   async bevestiging(id: string) {
-    const { problemen, bevestiging, keuze } = await this.bouw(await this.vol(id));
-    return { problemen, bevestiging, keuze, mailAan: this.mail.geconfigureerd() };
+    const { problemen, bevestiging, keuze, betaal } = await this.bouw(await this.vol(id));
+    return { problemen, bevestiging, keuze, betaal: { kan: !!betaal.verzoek, reden: betaal.reden }, mailAan: this.mail.geconfigureerd() };
+  }
+
+  // Kan het saldo overgeschreven worden? Zo niet: waarom, voor het personeel.
+  private betaalverzoek(b: Vol, inst: Instellingen, nu: { saldo: number; geschat: boolean }): { verzoek: Betaalverzoek | null; reden: string | null } {
+    const uiterste = b.afhaalDag ? laatsteBetaaldag(b.afhaalDag) : null;
+    const reden = nu.saldo <= 0 ? 'Er is niets meer te betalen.'
+      : !inst.iban || !inst.houder ? 'Vul eerst het rekeningnummer in bij Instellingen.'
+      : nu.geschat ? 'Kan nog niet: het juiste bedrag is pas gekend na het wegen. De klant betaalt bij de afhaling.'
+      : uiterste && uiterste < vandaag() ? 'De afhaling is te dichtbij voor een overschrijving. De klant betaalt bij de afhaling.' : null;
+    if (reden) return { verzoek: null, reden };
+    const v = { bedrag: nu.saldo, iban: inst.iban, houder: inst.houder, mededeling: b.nummer };
+    return { verzoek: { ...v, uiterste, ...qrAfbeelding(epcTekst(v)) }, reden: null };
+  }
+
+  async zetBetaalvraag(id: string, aan: boolean, wie: Wie) {
+    const b = await this.vol(id);
+    if (b.betaalVraag === aan) return this.een(id);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.feestbestelling.update({ where: { id }, data: { betaalVraag: aan } });
+      await this.schrijf(tx, id, wie, aan ? 'Betaalverzoek komt in het bericht naar de klant' : 'Geen betaalverzoek meer in het bericht naar de klant');
+    });
+    return this.een(id);
+  }
+
+  // Mailprogramma's tonen de QR-code enkel als ze als bijlage meekomt.
+  private metBijlage(html: string, v: Betaalverzoek | null) {
+    if (!v || !html.includes(v.qr)) return { html };
+    return { html: html.replace(v.qr, 'cid:betaalcode@marche'), bijlagen: [{ filename: 'betaalcode.gif', content: Buffer.from(v.qr.split(',')[1], 'base64'), contentType: 'image/gif', cid: 'betaalcode@marche' }] };
   }
 
   // Verstuurt de mail. Enkel na een klik van het personeel; nooit automatisch.
@@ -849,23 +888,27 @@ export class FeestService {
     this.mailtNu.add(id);
     try {
       const b = await this.vol(id);
-      const { problemen, bevestiging, keuze, inst } = await this.bouw(b);
+      const { problemen, bevestiging, keuze, inst, betaal } = await this.bouw(b);
       if (!bevestiging) throw new BadRequestException(problemen.join(' '));
       if (!b.email) throw new BadRequestException('Deze klant heeft geen e-mailadres.');
       if (!this.mail.geconfigureerd()) throw new BadRequestException('De mail is nog niet ingesteld. Een beheerder doet dat bij Instellingen. Gebruik intussen je eigen mailprogramma, WhatsApp of sms.');
       const inhoud = inhoudVan(b);
-      if (b.bevestigdVia === 'MAIL' && b.bevestigdOp && b.bevestigdInhoud === inhoud && Date.now() - b.bevestigdOp.getTime() < 2 * 60 * 1000) return this.een(id); // dubbele klik
-      if (keuze && b.keuzeGevraagdVia === 'MAIL' && b.keuzeGevraagdOp && Date.now() - b.keuzeGevraagdOp.getTime() < 20 * 1000) return this.een(id);
+      // Dubbele klik: precies dezelfde mail naar hetzelfde adres vertrekt niet meteen nog eens.
+      const merk = createHash('sha256').update(`${b.email}|${bevestiging.onderwerp}|${bevestiging.html}`).digest('hex');
+      const vorige = this.laatsteMail.get(id);
+      if (vorige?.inhoud === merk && Date.now() - vorige.op < 20_000) return this.een(id);
       try {
-        await this.mail.verstuur({ naar: b.email, onderwerp: bevestiging.onderwerp, html: bevestiging.html, tekst: bevestiging.tekst, antwoordAan: inst.email || undefined });
+        await this.mail.verstuur({ naar: b.email, onderwerp: bevestiging.onderwerp, ...this.metBijlage(bevestiging.html, betaal.verzoek), tekst: bevestiging.tekst, antwoordAan: inst.email || undefined });
       } catch (e) {
         const fout = (e instanceof Error ? e.message : String(e)).slice(0, 300) || 'Onbekende fout.';
         this.log.warn(`Bevestiging ${b.nummer} niet verstuurd: ${zonderAdressen(fout)}`);
         await this.prisma.feestbestelling.update({ where: { id }, data: { mailFout: fout } });
         throw new BadRequestException(`De mail is niet vertrokken: ${fout}`);
       }
-      if (keuze) await this.noteerGevraagd(id, 'MAIL', wie);
-      else await this.noteerBevestigd(id, 'MAIL', inhoud, wie);
+      this.laatsteMail.set(id, { inhoud: merk, op: Date.now() });
+      const gevraagd = b.betaalVraag ? betaal.verzoek : null;
+      if (keuze) await this.noteerGevraagd(id, 'MAIL', gevraagd, wie);
+      else await this.noteerBevestigd(id, 'MAIL', inhoud, gevraagd, wie);
       return this.een(id);
     } finally {
       this.mailtNu.delete(id);
@@ -875,11 +918,11 @@ export class FeestService {
   async testMail(id: string, naar: unknown) {
     const adres = String(naar ?? '').trim();
     if (!EMAIL.test(adres)) throw new BadRequestException('Geef een geldig e-mailadres.');
-    const { problemen, bevestiging, inst } = await this.bouw(await this.vol(id), true);
+    const { problemen, bevestiging, inst, betaal } = await this.bouw(await this.vol(id), true);
     if (!bevestiging) throw new BadRequestException(problemen.join(' '));
     if (!this.mail.geconfigureerd()) throw new BadRequestException('De mail is nog niet ingesteld. Een beheerder doet dat bij Instellingen.');
     try {
-      await this.mail.verstuur({ naar: adres, onderwerp: `[TEST] ${bevestiging.onderwerp}`, html: bevestiging.html, tekst: bevestiging.tekst, antwoordAan: inst.email || undefined });
+      await this.mail.verstuur({ naar: adres, onderwerp: `[TEST] ${bevestiging.onderwerp}`, ...this.metBijlage(bevestiging.html, betaal.verzoek), tekst: bevestiging.tekst, antwoordAan: inst.email || undefined });
     } catch (e) {
       throw new BadRequestException(`De testmail is niet vertrokken: ${e instanceof Error ? e.message : e}`);
     }
@@ -892,28 +935,30 @@ export class FeestService {
     if (!(VIA as readonly unknown[]).includes(via) || via === 'MAIL') throw new BadRequestException('Onbekende manier van bevestigen.');
     const b = await this.vol(id);
     if (b.status === 'GEANNULEERD') throw new BadRequestException('De bestelling is geannuleerd.');
+    // Aan de telefoon kreeg de klant geen rekeningnummer en geen code.
+    const gevraagd = b.betaalVraag && via !== 'TELEFOON' ? (await this.bouw(b)).betaal.verzoek : null;
     if (vraag) {
       if (!b.keuzeCode || !KEUZE_VIA.includes(String(via))) throw new BadRequestException('Kies eerst een afhaaldag en een tijdslot.');
-      await this.noteerGevraagd(id, String(via), wie);
+      await this.noteerGevraagd(id, String(via), gevraagd, wie);
       return this.een(id);
     }
     if (!b.afhaalDag || !b.afhaalTijd) throw new BadRequestException('Kies eerst een afhaaldag en een tijdslot.');
-    await this.noteerBevestigd(id, String(via), inhoudVan(b), wie);
+    await this.noteerBevestigd(id, String(via), inhoudVan(b), gevraagd, wie);
     return this.een(id);
   }
 
-  private async noteerGevraagd(id: string, via: string, wie: Wie) {
+  private async noteerGevraagd(id: string, via: string, betaal: Betaalverzoek | null, wie: Wie) {
     await this.prisma.$transaction(async (tx) => {
-      await tx.feestbestelling.update({ where: { id }, data: { keuzeGevraagdOp: new Date(), keuzeGevraagdVia: via, mailFout: null } });
-      await this.schrijf(tx, id, wie, `Link om zelf een uur te kiezen verstuurd via ${VIA_NAAM[via]}`);
+      await tx.feestbestelling.update({ where: { id }, data: { keuzeGevraagdOp: new Date(), keuzeGevraagdVia: via, mailFout: null, ...(betaal ? { betaalGevraagdOp: new Date() } : {}) } });
+      await this.schrijf(tx, id, wie, `Link om zelf een uur te kiezen verstuurd via ${VIA_NAAM[via]}${betaal ? `, met betaalverzoek van ${euro(betaal.bedrag)}` : ''}`);
     });
   }
 
-  private async noteerBevestigd(id: string, via: string, inhoud: string, wie: Wie) {
+  private async noteerBevestigd(id: string, via: string, inhoud: string, betaal: Betaalverzoek | null, wie: Wie) {
     await this.prisma.$transaction(async (tx) => {
-      await tx.feestbestelling.update({ where: { id }, data: { bevestigdOp: new Date(), bevestigdVia: via, bevestigdInhoud: inhoud, mailFout: null } });
+      await tx.feestbestelling.update({ where: { id }, data: { bevestigdOp: new Date(), bevestigdVia: via, bevestigdInhoud: inhoud, mailFout: null, ...(betaal ? { betaalGevraagdOp: new Date() } : {}) } });
       await tx.feestbestelling.updateMany({ where: { id, status: 'NIEUW' }, data: { status: 'BEVESTIGD' } });
-      await this.schrijf(tx, id, wie, `Bevestigd via ${VIA_NAAM[via]}`);
+      await this.schrijf(tx, id, wie, `Bevestigd via ${VIA_NAAM[via]}${betaal ? `, met betaalverzoek van ${euro(betaal.bedrag)}` : ''}`);
     });
   }
 

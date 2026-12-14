@@ -27,7 +27,7 @@ export class KeuzeService {
     if (b.status === 'GEANNULEERD') return { zaak, nummer: b.nummer, stand: 'GEANNULEERD' as const };
     const buiten = this.feest.naarBuiten(b, await this.feest.ticketsVan(b.betalingen.map((p) => p.verkoopId)));
     const basis = {
-      zaak, nummer: b.nummer, naam: b.naam, personen: b.personen, saldo: buiten.saldo, geschat: buiten.geschat,
+      zaak, nummer: b.nummer, naam: b.naam, personen: b.personen, saldo: buiten.saldo, geschat: buiten.geschat, overschrijven: !!b.betaalGevraagdOp, // kreeg een betaalverzoek
       lijnen: buiten.lijnen.map((l) => ({ naam: l.naam, aantal: l.aantal, eenheid: l.eenheid, geschat: l.geschat })),
     };
     if (b.afhaalDag && b.afhaalTijd) {

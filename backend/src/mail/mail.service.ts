@@ -74,7 +74,7 @@ export class MailService implements OnModuleInit {
     });
   }
 
-  async verstuur(input: { naar: string | string[]; onderwerp: string; html: string; tekst?: string; antwoordAan?: string; bijlagen?: { filename: string; content: string | Buffer; contentType?: string }[] }) {
+  async verstuur(input: { naar: string | string[]; onderwerp: string; html: string; tekst?: string; antwoordAan?: string; bijlagen?: { filename: string; content: string | Buffer; contentType?: string; cid?: string }[] }) {
     const c = this.config();
     if (!c) throw new Error('E-mail is niet ingesteld (Feestbestellingen → Instellingen → Mail vanuit de kassa).');
     const info = await this.transport(c).sendMail({ from: c.from, to: input.naar, replyTo: input.antwoordAan, subject: input.onderwerp, html: input.html, text: input.tekst, attachments: input.bijlagen });

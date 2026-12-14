@@ -5,6 +5,8 @@ import { ActieMelding, BLAUW, btnGrijs, btnGroen, btnRood, dagLang, euro, inp, k
 
 // Instellingen: winkelgegevens op de bevestiging, voorstellen "Heb je al gedacht aan…" en afhaaldagen.
 const SLOTS = [10, 15, 20, 30, 60];
+// Het rekeningnummer in groepjes van vier: zo is het makkelijk na te kijken.
+const leesbaar = (i: Instellingen): Instellingen => ({ ...i, iban: i.iban.replace(/(.{4})(?=.)/g, '$1 ') });
 
 export function Instellen({ isAdmin, bewaard, mailGewijzigd }: { isAdmin: boolean; bewaard: (i: Instellingen) => void; mailGewijzigd: () => void }) {
   const [i, setI] = useState<Instellingen | null>(null);
@@ -12,7 +14,7 @@ export function Instellen({ isAdmin, bewaard, mailGewijzigd }: { isAdmin: boolea
   const actie = useActie();
   const { setFout } = actie;
   useEffect(() => {
-    feest.instellingen().then(setI).catch((e) => setFout(e instanceof Error ? e.message : 'Laden mislukt'));
+    feest.instellingen().then((x) => setI(leesbaar(x))).catch((e) => setFout(e instanceof Error ? e.message : 'Laden mislukt'));
     feest.artikels().then(setArtikels).catch(() => undefined);
   }, [setFout]);
   if (!i) return <><ActieMelding actie={actie} /><p style={stil}>Laden…</p></>;
@@ -34,6 +36,16 @@ export function Instellen({ isAdmin, bewaard, mailGewijzigd }: { isAdmin: boolea
             <label style={lab}>Telefoon<input value={i.telefoon} onChange={(e) => zet({ telefoon: e.target.value })} style={inp} /></label>
             <label style={lab}>Mailadres waar antwoorden toekomen<input value={i.email} onChange={(e) => zet({ email: e.target.value })} style={inp} /></label>
           </div>
+        </section>
+
+        <section style={kaart}>
+          <h3 style={kop}>Betaalverzoek</h3>
+          <p style={{ ...stil, marginTop: 0 }}>Per bestelling kies je of de klant de vraag krijgt om het saldo over te schrijven, met een QR-code. Klanten betalen naar dit nummer, dus kijk het goed na.</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            <label style={lab}>Rekeningnummer (IBAN)<input value={i.iban} onChange={(e) => zet({ iban: e.target.value })} placeholder="BE.. .... .... ...." autoComplete="off" autoCapitalize="characters" autoCorrect="off" spellCheck={false} maxLength={42} style={inp} /></label>
+            <label style={lab}>Op naam van<input value={i.houder} onChange={(e) => zet({ houder: e.target.value })} maxLength={70} style={inp} /></label>
+          </div>
+          <p style={{ ...stil, marginBottom: 0 }}>Neem de naam precies over zoals ze bij je bank staat. De bank van de klant vergelijkt naam en nummer, en waarschuwt als ze verschillen.</p>
         </section>
 
         <section style={kaart}>
@@ -67,7 +79,7 @@ export function Instellen({ isAdmin, bewaard, mailGewijzigd }: { isAdmin: boolea
         </section>
 
         <ActieMelding actie={actie} />
-        <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { const r = await feest.zetInstellingen(i); setI(r); bewaard(r); return 'Instellingen bewaard.'; })} style={btnGroen}>{actie.bezig ? 'Bewaren…' : 'Bewaar instellingen'}</button>
+        <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { const r = await feest.zetInstellingen(i); setI(leesbaar(r)); bewaard(r); return 'Instellingen bewaard.'; })} style={btnGroen}>{actie.bezig ? 'Bewaren…' : 'Bewaar instellingen'}</button>
       </fieldset>
       <Afhaaldagen isAdmin={isAdmin} />
     </div>

@@ -8,7 +8,7 @@ import { aantalTekst, BLAUW, btnBlauw, btnGrijs, chip, dagKort, dagLang, euro, r
 type Uur = { tijd: string; tot: string };
 type Data = { zaak: { naam: string; adres: string; plaats: string; telefoon: string }; nummer: string } & (
   | { stand: 'GEANNULEERD' }
-  | ({ naam: string; personen: number | null; saldo: number; geschat: boolean; lijnen: { naam: string; aantal: number; eenheid: string; geschat: boolean }[] } & (
+  | ({ naam: string; personen: number | null; saldo: number; geschat: boolean; overschrijven: boolean; lijnen: { naam: string; aantal: number; eenheid: string; geschat: boolean }[] } & (
     | { stand: 'AFGEHAALD' }
     | { stand: 'GEKOZEN'; moment: { dag: string; van: string; tot: string } }
     | { stand: 'KIEZEN'; vasteDag: string | null; dagen: { iso: string; uren: Uur[] }[] })));
@@ -79,7 +79,7 @@ export function AfhaalKeuze() {
     <details style={{ margin: '18px 0' }} open={data.stand === 'GEKOZEN'}>
       <summary style={{ cursor: 'pointer', fontWeight: 600, padding: '6px 0' }}>Je bestelling{data.personen ? ` voor ${data.personen} ${data.personen === 1 ? 'persoon' : 'personen'}` : ''}</summary>
       {data.lijnen.map((l, i) => <div key={i} style={{ padding: '7px 0', borderBottom: '1px solid #e5e7eb' }}><b>{l.geschat ? 'ongeveer ' : ''}{aantalTekst(l)}</b> {l.naam}</div>)}
-      <div style={{ padding: '9px 0' }}>{data.saldo > 0 ? <>Nog te betalen bij de afhaling: <b>{data.geschat ? 'ongeveer ' : ''}{euro(data.saldo)}</b></> : data.saldo < 0 ? <>Je krijgt nog {euro(-data.saldo)} terug.</> : 'Alles is betaald.'}</div>
+      <div style={{ padding: '9px 0' }}>{data.saldo > 0 ? <>{data.overschrijven ? 'Nog te betalen' : 'Nog te betalen bij de afhaling'}: <b>{data.geschat ? 'ongeveer ' : ''}{euro(data.saldo)}</b>{data.overschrijven && <><br />Al overgeschreven? Dan hoef je niets meer te doen.</>}</> : data.saldo < 0 ? <>Je krijgt nog {euro(-data.saldo)} terug.</> : 'Alles is betaald.'}</div>
     </details>
   );
 
