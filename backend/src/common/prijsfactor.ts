@@ -45,6 +45,9 @@ export type PrijsKeuze = {
   margeBehouden?: boolean; // artikel zonder factor: de huidige marge behouden en als factor onthouden
   factor?: number | null; // zelf gekozen factor voor dit artikel (wordt bewaard)
   verkoopprijs?: number | null; // zelf ingegeven kassaprijs, enkel deze keer
+  // Staat het artikel op meerdere lijnen van dezelfde factuur: de prijzen van vóór de eerste lijn.
+  // De marge komt daaruit, niet uit de stand na de vorige lijn (die is maar half bijgewerkt).
+  margeVan?: { inkoopprijs: number | null; verkoopprijs: number } | null;
 };
 
 // Wat een nieuwe aankoopprijs doet, zonder iets te bewaren (voor het voorbeeld en de verwerking).
@@ -88,7 +91,8 @@ export function prijsPlan(
     verkoop = Math.max(oudeVerkoop, prijsUitFactor(inkoop, p.factor));
     bron = 'FACTOR';
   } else if (keuze.margeBehouden && nieuweAankoop && oudeInkoop != null) {
-    const marge = margeUit(oudeVerkoop, oudeInkoop);
+    const van = keuze.margeVan ?? { inkoopprijs: oudeInkoop, verkoopprijs: oudeVerkoop };
+    const marge = van.inkoopprijs != null ? margeUit(van.verkoopprijs, van.inkoopprijs) : null;
     if (marge != null) {
       factor = marge.factor ?? Math.round(marge.ratio * 1000) / 1000;
       bewaarFactor = marge.factor;

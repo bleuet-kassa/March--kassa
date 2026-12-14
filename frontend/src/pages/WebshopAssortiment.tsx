@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
-  getProductenBeheer, setProductWebshop, setProductAllergenen, getMeta,
+  getProductenBeheer, getProduct, setProductWebshop, setProductAllergenen, getMeta,
   type ProductVol, type Meta,
 } from '../api/client';
 import { ProductForm } from './Beheer';
@@ -39,6 +39,14 @@ export function WebshopAssortiment() {
       .filter((p) => (!enkelOnline || p.webshopZichtbaar))
       .sort((a, b) => a.naam.localeCompare(b.naam));
   }, [producten, afdId, enkelOnline]);
+
+  // Het artikel van nu openen, niet de (misschien oudere) rij uit deze lijst.
+  const [openFout, setOpenFout] = useState('');
+  async function openArtikel(p: ProductVol) {
+    setOpenFout('');
+    try { setForm({ product: await getProduct(p.id) }); }
+    catch (e) { setOpenFout(e instanceof Error ? e.message : 'Artikel openen mislukt'); }
+  }
 
   const aantalOnline = producten.filter((p) => p.webshopZichtbaar && p.actief).length;
   const zonderAllergenen = producten.filter((p) => p.webshopZichtbaar && p.actief && !p.allergenen?.trim()).length;
@@ -123,6 +131,7 @@ export function WebshopAssortiment() {
         <button onClick={() => setForm({ product: null })} style={{ ...btnBlauw, marginLeft: 'auto' }}>+ Nieuw product</button>
       </div>
 
+      {openFout && <p style={{ color: 'crimson' }}>{openFout}</p>}
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
         <thead>
           <tr style={{ textAlign: 'left', borderBottom: '1px solid #ddd', fontSize: 12, color: '#666' }}>
@@ -171,7 +180,7 @@ export function WebshopAssortiment() {
                 {!p.actief && p.webshopZichtbaar && <div style={{ fontSize: 11, color: '#b91c1c' }}>toont pas als actief</div>}
               </td>
               <td style={{ padding: 6, textAlign: 'right' }}>
-                <button onClick={() => setForm({ product: p })} style={btnMini}>Bewerken</button>
+                <button onClick={() => openArtikel(p)} style={btnMini}>Bewerken</button>
               </td>
             </tr>
           ))}

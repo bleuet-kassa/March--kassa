@@ -27,6 +27,9 @@ export type ProductInput = {
   // Vaste prijsfactor (niet meegestuurd = ongewijzigd; leeg = geen). Met factor en aankoopprijs
   // rekent de server de verkoopprijs zelf uit: aankoop × factor, naar boven op 5 cent.
   factor?: number | string | null;
+  // De prijzen waarmee het formulier opende (enkel bij bewerken). Zijn ze intussen gewijzigd (een
+  // factuur, een levering, een collega), dan zet een open formulier ze niet stil terug: zie update.
+  prijsbasis?: { inkoopprijs?: number | string | null; verkoopprijs?: number | string | null; factor?: number | string | null } | null;
 };
 
 // De gewone databaseverbinding, of een lopende transactie.
@@ -231,6 +234,17 @@ export class ProductsService {
     const nr = (d: unknown) => (d == null ? null : Number(d));
     const zelfdePrijsbasis = factor != null && nr(huidig.factor) === factor
       && nr(input.inkoopprijs) === nr(huidig.inkoopprijs);
+    // Het formulier stond al open toen de prijzen wijzigden. Niets aan de prijzen veranderd in het
+    // formulier: de prijzen van nu blijven staan. Wel iets veranderd: eerst de prijzen van nu tonen.
+    const basis = input.prijsbasis;
+    const verouderd = !!basis && (nr(basis.inkoopprijs) !== nr(huidig.inkoopprijs) || nr(basis.verkoopprijs) !== nr(huidig.verkoopprijs) || nr(basis.factor) !== nr(huidig.factor));
+    if (basis && verouderd && (nr(input.inkoopprijs) !== nr(basis.inkoopprijs) || nr(input.verkoopprijs) !== nr(basis.verkoopprijs) || (factor !== undefined && factor !== nr(basis.factor)))) {
+      const euro = (d: unknown) => (d == null ? 'geen' : `€ ${Number(d).toFixed(2).replace('.', ',')}`);
+      throw new ConflictException({
+        code: 'PRIJS_GEWIJZIGD',
+        message: `De prijzen van dit artikel zijn intussen gewijzigd: aankoopprijs ${euro(huidig.inkoopprijs)}, factor ${huidig.factor != null ? String(Number(huidig.factor)).replace('.', ',') : 'geen'}, kassaprijs ${euro(huidig.verkoopprijs)}. Er is nog niets bewaard. Kijk de prijzen na en bewaar opnieuw.`,
+      });
+    }
     return this.prisma.product.update({
       where: { id },
       data: {
@@ -240,9 +254,11 @@ export class ProductsService {
         // Niet meegestuurd = ongewijzigd: het productformulier kent deze velden niet, en de
         // kassaknoppen (DIV6, CADEAU, PRIJSKG…) hangen aan de interne code.
         ...(input.interneCode !== undefined ? { interneCode: input.interneCode || null } : {}),
-        verkoopprijs: new Prisma.Decimal(zelfdePrijsbasis ? Number(huidig.verkoopprijs) : factor !== undefined ? verkoopMetFactor(input, factor) : Number(input.verkoopprijs)),
-        ...(factor !== undefined ? { factor: factor != null ? new Prisma.Decimal(factor) : null } : {}),
-        inkoopprijs: input.inkoopprijs != null ? new Prisma.Decimal(input.inkoopprijs) : null,
+        ...(verouderd ? {} : {
+          verkoopprijs: new Prisma.Decimal(zelfdePrijsbasis ? Number(huidig.verkoopprijs) : factor !== undefined ? verkoopMetFactor(input, factor) : Number(input.verkoopprijs)),
+          ...(factor !== undefined ? { factor: factor != null ? new Prisma.Decimal(factor) : null } : {}),
+          inkoopprijs: input.inkoopprijs != null ? new Prisma.Decimal(input.inkoopprijs) : null,
+        }),
         isAlcohol: input.isAlcohol ?? false,
         eenheid: input.eenheid ?? Eenheid.STUK,
         ...(input.allergenen !== undefined ? { allergenen: input.allergenen || null } : {}),

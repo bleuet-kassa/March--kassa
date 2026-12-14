@@ -115,6 +115,7 @@ export function Facturen() {
   // zodat twee lijnen van hetzelfde artikel na elkaar tellen.
   const prijzen = useMemo(() => {
     const stand = new Map<string, PrijsArtikel>();
+    const voorFactuur = new Map<string, PrijsArtikel>(); // vóór de eerste lijn van dat artikel: daaruit komt de marge
     const uit = new Map<number, ReturnType<typeof prijsPlan>>();
     for (const r of rijen) {
       if (!r.voorWinkel || !r.productId) continue;
@@ -129,8 +130,10 @@ export function Facturen() {
         margeBehouden: true,
         factor: f != null && f > 0 && f <= 20 ? Math.round(f * 1000) / 1000 : null,
         verkoopprijs: prijs != null && prijs > 0 ? prijs : null,
+        margeVan: voorFactuur.get(p.id),
       });
       uit.set(r.key, plan);
+      if (!voorFactuur.has(p.id)) voorFactuur.set(p.id, nu);
       stand.set(p.id, { inkoopprijs: plan.inkoopprijs, verkoopprijs: plan.verkoopprijs, factor: plan.bewaarFactor ?? nu.factor, eenheid: nu.eenheid });
     }
     return uit;

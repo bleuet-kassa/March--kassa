@@ -4,7 +4,7 @@ import {
   createProduct, updateProduct, createCategorie, createAfdeling, createLeverancier,
   uploadSiteAfbeelding, zetProductCategorie, verwijderProduct,
   getStatiegeldSoorten, maakStatiegeldSoort,
-  type Meta, type ProductVol, type ProductInput, type StatiegeldSoort,
+  type Meta, type ProductVol, type ProductInput, type StatiegeldSoort, type ApiFout,
 } from '../api/client';
 import { VoorraadDetail } from './VoorraadDetail';
 import { ArtikelFilters, filterArtikels, GEEN_FILTER, type Filter } from './beheer/Filters';
@@ -47,6 +47,13 @@ export function Beheer() {
   }
 
   const [melding, setMelding] = useState('');
+  // Altijd het artikel van nu openen: deze lijst kan al een tijd open staan, en intussen kan een
+  // factuur of de kassa de prijs of de streepjescode gewijzigd hebben.
+  async function openArtikel(p: ProductVol) {
+    setFout(''); setMelding('');
+    try { setBewerken({ mode: 'edit', product: await getProduct(p.id) }); }
+    catch (e) { setFout(e instanceof Error ? e.message : 'Artikel openen mislukt'); }
+  }
   // Categorie rechtstreeks in de lijst wijzigen (alle medewerkers).
   async function wijzigCategorie(p: ProductVol, categorieId: string) {
     setFout(''); setMelding('');
@@ -120,7 +127,7 @@ export function Beheer() {
           {getoond.map((p) => {
             const totaalStock = p.voorraad.reduce((s, v) => s + Number(v.aantal), 0);
             return (
-              <tr key={p.id} onClick={() => setBewerken({ mode: 'edit', product: p })}
+              <tr key={p.id} onClick={() => openArtikel(p)}
                 style={{ borderBottom: '1px solid #f0f0f0', cursor: 'pointer' }}>
                 <td style={{ padding: '8px 4px', maxWidth: 280 }}>
                   {p.naam}{p.isAlcohol && ' 🍷'}
@@ -156,6 +163,10 @@ export function Beheer() {
   );
 }
 
+const prijsbasisVan = (p: { inkoopprijs: string | number | null; verkoopprijs: string | number; factor?: string | number | null }) => ({
+  inkoopprijs: p.inkoopprijs != null ? Number(p.inkoopprijs) : null, verkoopprijs: Number(p.verkoopprijs), factor: p.factor != null ? Number(p.factor) : null,
+});
+
 export function ProductForm({
   meta, product, prefillBarcode, prefillAfdelingId, onKlaar, onMetaWijzig,
 }: {
@@ -173,6 +184,9 @@ export function ProductForm({
   const [verkoop, setVerkoop] = useState(product ? String(Number(product.verkoopprijs)) : '');
   const [inkoop, setInkoop] = useState(product?.inkoopprijs != null ? String(Number(product.inkoopprijs)).replace('.', ',') : '');
   const [factor, setFactor] = useState(product?.factor != null ? String(Number(product.factor)).replace('.', ',') : '');
+  // De prijzen zoals bewaard, waarvan dit formulier vertrekt. Een ontvangst in het voorraadblok
+  // vernieuwt ze; de server ziet er bij het bewaren aan of er intussen iets wijzigde.
+  const [basis, setBasis] = useState(product ? prijsbasisVan(product) : null);
   const [btwId, setBtwId] = useState(product?.btwTariefId ?? meta.btwTarieven[0]?.id ?? '');
   const [afdId, setAfdId] = useState(
     product?.afdelingId
@@ -220,9 +234,9 @@ export function ProductForm({
     : null;
   // Factor en aankoopprijs zoals bewaard: de kassaprijs blijft wat ze is (ze kan hoger liggen, want
   // ze zakt nooit vanzelf). Pas een andere factor of aankoopprijs rekent ze opnieuw uit (zoals de server).
-  const zelfdePrijsbasis = !!product && uitFactor != null && product.factor != null && Number(product.factor) === factorGetal
-    && (product.inkoopprijs != null ? Number(product.inkoopprijs) : null) === inkoopGetal;
-  const berekend = zelfdePrijsbasis ? Number(product!.verkoopprijs) : uitFactor;
+  const zelfdePrijsbasis = !!basis && uitFactor != null && basis.factor != null && basis.factor === factorGetal
+    && basis.inkoopprijs === inkoopGetal;
+  const berekend = zelfdePrijsbasis ? basis!.verkoopprijs : uitFactor;
   const btwPct = Number(meta.btwTarieven.find((b) => b.id === btwId)?.percentage ?? 0);
   const margePct = berekend != null && inkoopGetal != null && berekend > 0
     ? Math.round(((berekend / (1 + btwPct / 100) - inkoopGetal) / (berekend / (1 + btwPct / 100))) * 100)
@@ -255,12 +269,24 @@ export function ProductForm({
       leverancierId: levId || null,
       statiegeldProductId: isStatiegeldSoort ? null : (statiegeldId || null),
       thtNodig: isStatiegeldSoort ? false : product ? undefined : thtNodig,
+      prijsbasis: basis ?? undefined,
     };
     try {
       if (product) await updateProduct(product.id, input);
       else await createProduct(input);
       onKlaar();
     } catch (e) {
+      // De prijzen wijzigden terwijl dit formulier open stond: die van nu tonen, er is niets bewaard.
+      if (product && (e as ApiFout).code === 'PRIJS_GEWIJZIGD') {
+        const vers = await getProduct(product.id).catch(() => null);
+        if (vers) {
+          const nu = prijsbasisVan(vers);
+          setBasis(nu);
+          setInkoop(nu.inkoopprijs != null ? String(nu.inkoopprijs).replace('.', ',') : '');
+          setVerkoop(String(nu.verkoopprijs));
+          setFactor(nu.factor != null ? String(nu.factor).replace('.', ',') : '');
+        }
+      }
       setFout(e instanceof Error ? e.message : 'Opslaan mislukt');
     } finally {
       setBezig(false);
@@ -474,6 +500,7 @@ export function ProductForm({
               // Hogere aankoopprijs bij een ontvangst: het formulier hierboven neemt de nieuwe prijzen
               // over, anders zou "Wijzigingen opslaan" ze terugzetten.
               if (x.prijsWijziging) {
+                setBasis(prijsbasisVan(x.product));
                 setInkoop(String(x.product.inkoopprijs ?? '').replace('.', ','));
                 setVerkoop(String(x.product.verkoopprijs));
               }

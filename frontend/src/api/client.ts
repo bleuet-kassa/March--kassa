@@ -187,10 +187,10 @@ export type VerkoopKort = {
 };
 export async function getVerkopen(datum?: string): Promise<VerkoopKort[]> {
   const q = datum ? `?datum=${encodeURIComponent(datum)}` : '';
-  return (await fetch(`${BASE}/verkopen${q}`)).json();
+  return jsonOrThrow(await fetch(`${BASE}/verkopen${q}`));
 }
 export async function getTicket(id: string): Promise<Ticket> {
-  return (await fetch(`${BASE}/verkopen/${id}/ticket`)).json();
+  return jsonOrThrow(await fetch(`${BASE}/verkopen/${id}/ticket`));
 }
 // Een verkoop annuleren/schrappen (admin): telt niet meer mee in de dagafsluiting,
 // de voorraad wordt teruggeboekt.
@@ -575,6 +575,8 @@ export type ProductInput = {
   statiegeldProductId?: string | null; // statiegeldsoort die bij dit artikel hoort
   thtNodig?: boolean; // THT verplicht bij ontvangst
   factor?: number | null; // vaste prijsfactor (leeg = verkoopprijs met de hand)
+  // De prijzen waarmee het formulier opende: zijn ze intussen gewijzigd, dan zet de server ze niet stil terug.
+  prijsbasis?: { inkoopprijs: number | null; verkoopprijs: number; factor: number | null };
 };
 
 // --- Voorraad: ontvangen met datum en THT, afboeken, tellen, centrale lijst, THT-alarm ---
@@ -672,7 +674,7 @@ export async function getProductenBeheer(zoek = ''): Promise<ProductVol[]> {
 }
 
 export async function getProduct(id: string): Promise<ProductVol> {
-  return (await fetch(`${BASE}/producten/${id}`)).json();
+  return jsonOrThrow(await fetch(`${BASE}/producten/${id}`));
 }
 
 export async function nieuweBarcode(): Promise<string> {
@@ -1087,7 +1089,7 @@ export type ScradaSyncVerslag = {
   push?: { verstuurd: number; toestellen: number };
 };
 export async function getScradaStatus(): Promise<ScradaStatus & { geconfigureerd?: ScradaConfig; vanaf?: string | null; overgeslagen?: number; autoSync?: string; laatsteSync?: ScradaSyncVerslag | null }> {
-  return (await fetch(`${BASE}/scrada/status`)).json();
+  return jsonOrThrow(await fetch(`${BASE}/scrada/status`));
 }
 // Welke Scrada-instellingen op de server aanwezig zijn (nooit de waarden zelf).
 export type ScradaConfig = { sleutel: boolean; wachtwoord: boolean; bedrijf: boolean; basis: string; test: boolean };
@@ -1446,21 +1448,22 @@ export async function stuurPushTest(): Promise<{ verstuurd: number; toestellen: 
 
 // --- Dagafsluiting op afstand bevestigen ---
 // De kassa vraagt aan; de beheerder bevestigt op de telefoon (geheime link).
-export type AfsluitAanvraag = {
+// Zoals de kassa ze krijgt: zonder bedragen (de dagomzet is enkel voor de beheerders).
+export type AfsluitAanvraagKort = {
   id: string;
   status: 'OPEN' | 'BEVESTIGD' | 'GEWEIGERD' | 'VERLOPEN' | string;
-  totaal: number;
-  aantalVerkopen: number;
   aangevraagdDoor: string | null;
   aangevraagdOp: string;
   verlooptOp: string;
   bevestigdOp: string | null;
   dagafsluitingId: string | null;
 };
-export async function vraagDagafsluitingAan(): Promise<AfsluitAanvraag & { push: { verstuurd: number; toestellen: number }; herinnering: boolean }> {
+// Op de bevestigpagina van de beheerder (met de geheime link): ook het dagtotaal.
+export type AfsluitAanvraag = AfsluitAanvraagKort & { totaal: number; aantalVerkopen: number };
+export async function vraagDagafsluitingAan(): Promise<AfsluitAanvraagKort & { push: { verstuurd: number; toestellen: number }; herinnering: boolean }> {
   return jsonOrThrow(await fetch(`${BASE}/dagafsluiting/aanvraag`, { method: 'POST' }));
 }
-export async function getOpenAfsluitAanvraag(): Promise<{ aanvraag: AfsluitAanvraag | null }> {
+export async function getOpenAfsluitAanvraag(): Promise<{ aanvraag: AfsluitAanvraagKort | null }> {
   return jsonOrThrow(await fetch(`${BASE}/dagafsluiting/aanvraag/open`));
 }
 // Scrada-status van de afgesloten dag (dagontvangstenboek), zoals de bevestigpagina die toont.

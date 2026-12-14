@@ -14,7 +14,7 @@ import {
   getFactuurKlanten, zetKlantGegevens, maakStatiegeldSoort, zetProductBarcode,
   type ApiFout,
   type FactuurKlant,
-  type AfsluitAanvraag,
+  type AfsluitAanvraagKort,
   type Betaalwijze,
   type Ticket as TicketData,
   type ProductVol,
@@ -383,7 +383,7 @@ export function Kassa() {
   // Dagafsluiting aanvragen: de beheerder krijgt een pushmelding op de telefoon
   // en bevestigt daar; pas dan wordt de dag geregistreerd. We tonen of er al
   // een aanvraag openstaat (elke 45 s ververst).
-  const [afsluitAanvraag, setAfsluitAanvraag] = useState<AfsluitAanvraag | null>(null);
+  const [afsluitAanvraag, setAfsluitAanvraag] = useState<AfsluitAanvraagKort | null>(null);
   const [afsluitBezig, setAfsluitBezig] = useState(false);
   useEffect(() => {
     let actief = true;

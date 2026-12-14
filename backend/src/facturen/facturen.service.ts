@@ -548,6 +548,9 @@ export class FacturenService {
         const anders: string[] = [];
         // Hetzelfde nieuwe artikel op twee lijnen van deze factuur: één artikel, de tweede lijn boekt erop bij.
         const nieuwPerNaam = new Map<string, { id: string; thtNodig: boolean }>();
+        // De prijzen van een artikel vóór zijn eerste lijn op deze factuur: daaruit komt de marge, ook
+        // voor een volgende lijn van hetzelfde artikel (zoals op het scherm).
+        const voorFactuur = new Map<string, { inkoopprijs: number | null; verkoopprijs: number }>();
         for (const [i, r] of plan.entries()) {
           if (r.soort === 'OVERSLAAN') { overgeslagen++; await onthoud(tx, r.omschrijving, null, true, 1, r.artikelnummer); continue; }
           let doel = r.soort === 'BESTAAND' ? { id: r.productId, thtNodig: r.thtNodig } : nieuwPerNaam.get(normaal(r.naam));
@@ -556,7 +559,8 @@ export class FacturenService {
             // bestaand artikel houdt zijn marge (of volgt zijn factor), tenzij anders gekozen.
             const keuze: PrijsKeuze = r.soort === 'BESTAAND' ? r.keuze : {};
             if (r.inkoop > 0 || keuze.verkoopprijs != null) {
-              const pw = await verwerkAankoopprijs(tx, doel.id, r.inkoop, null, keuze);
+              const pw = await verwerkAankoopprijs(tx, doel.id, r.inkoop, null, { ...keuze, margeVan: voorFactuur.get(doel.id) });
+              if (pw && !voorFactuur.has(doel.id)) voorFactuur.set(doel.id, { inkoopprijs: pw.oudeInkoop, verkoopprijs: pw.oudeVerkoop });
               if (pw && (pw.gewijzigd || pw.factorBewaard != null)) {
                 prijswijzigingen.push({ naam: r.naam, oudeInkoop: pw.oudeInkoop, inkoopprijs: pw.inkoopprijs, oudeVerkoop: pw.oudeVerkoop, verkoopprijs: pw.verkoopprijs, factor: pw.factor, bron: pw.bron, factorBewaard: pw.factorBewaard });
               }

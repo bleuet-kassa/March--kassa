@@ -34,6 +34,12 @@ function isBedrijfOpFactuur(v: VerkoopVol) {
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+type AanvraagRij = {
+  id: string; status: string; totaal: Prisma.Decimal | number; aantalVerkopen: number;
+  createdAt: Date; verlooptOp: Date; bevestigdOp: Date | null; dagafsluitingId: string | null;
+  aangevraagdDoor?: { naam: string } | null;
+};
+
 @Injectable()
 export class DagafsluitingService {
   constructor(
@@ -418,17 +424,19 @@ export class DagafsluitingService {
     return (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
   }
 
-  // Compacte weergave van een aanvraag voor de schermen (zonder de geheime token).
-  aanvraagInfo(a: {
-    id: string; status: string; totaal: Prisma.Decimal | number; aantalVerkopen: number;
-    createdAt: Date; verlooptOp: Date; bevestigdOp: Date | null; dagafsluitingId: string | null;
-    aangevraagdDoor?: { naam: string } | null;
-  }) {
+  // Voor het kassascherm, dus voor elke medewerker: zonder bedragen en zonder de geheime token.
+  // Enkel de beheerders zien de omzet.
+  aanvraagKort(a: AanvraagRij) {
     return {
-      id: a.id, status: a.status, totaal: Number(a.totaal), aantalVerkopen: a.aantalVerkopen,
+      id: a.id, status: a.status,
       aangevraagdDoor: a.aangevraagdDoor?.naam ?? null, aangevraagdOp: a.createdAt,
       verlooptOp: a.verlooptOp, bevestigdOp: a.bevestigdOp, dagafsluitingId: a.dagafsluitingId,
     };
+  }
+
+  // Voor de bevestigpagina van de beheerder (enkel met de geheime token): ook het dagtotaal.
+  aanvraagInfo(a: AanvraagRij) {
+    return { ...this.aanvraagKort(a), totaal: Number(a.totaal), aantalVerkopen: a.aantalVerkopen };
   }
 
   // De openstaande aanvraag (verlopen aanvragen worden eerst als VERLOPEN gemarkeerd).
@@ -450,7 +458,7 @@ export class DagafsluitingService {
     if (bestaand) {
       // Al aangevraagd: melding nog eens sturen (herinnering), geen dubbele aanvraag.
       const push = await this.push.naarBeheerders(this.melding(bestaand));
-      return { ...this.aanvraagInfo(bestaand), push, herinnering: true };
+      return { ...this.aanvraagKort(bestaand), push, herinnering: true };
     }
     const overzicht = await this.overzicht();
     const aantal = overzicht.dagontvangsten.aantal + overzicht.facturen.length;
@@ -467,7 +475,7 @@ export class DagafsluitingService {
       include: { aangevraagdDoor: { select: { naam: true } } },
     });
     const push = await this.push.naarBeheerders(this.melding(a));
-    return { ...this.aanvraagInfo(a), push, herinnering: false };
+    return { ...this.aanvraagKort(a), push, herinnering: false };
   }
 
   private melding(a: { token: string; totaal: Prisma.Decimal | number; aantalVerkopen: number; aangevraagdDoor?: { naam: string } | null }) {

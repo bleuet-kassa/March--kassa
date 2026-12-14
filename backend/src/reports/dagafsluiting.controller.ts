@@ -68,7 +68,7 @@ export class DagafsluitingController {
   @Get('aanvraag/open')
   async open() {
     const a = await this.dag.openAanvraag();
-    return { aanvraag: a ? this.dag.aanvraagInfo(a) : null };
+    return { aanvraag: a ? this.dag.aanvraagKort(a) : null };
   }
 
   // GET /dagafsluiting/bevestig/:token -> (publiek, met geheime token) wat de

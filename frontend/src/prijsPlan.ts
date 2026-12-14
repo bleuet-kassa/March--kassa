@@ -27,7 +27,8 @@ export function margeUit(verkoop: number, inkoop: number): { ratio: number; fact
 }
 
 export type PrijsBron = 'FACTOR' | 'MARGE' | 'INGEGEVEN' | 'GEEN';
-export type PrijsKeuze = { margeBehouden?: boolean; factor?: number | null; verkoopprijs?: number | null };
+// margeVan: staat het artikel op meerdere lijnen van de factuur, de prijzen van vóór de eerste lijn.
+export type PrijsKeuze = { margeBehouden?: boolean; factor?: number | null; verkoopprijs?: number | null; margeVan?: { inkoopprijs: number | null; verkoopprijs: number } | null };
 export type PrijsArtikel = { inkoopprijs: number | null; verkoopprijs: number; factor: number | null; eenheid?: string | null };
 
 // Wat een nieuwe aankoopprijs doet (zie de server): de aankoopprijs en de kassaprijs zakken nooit;
@@ -57,7 +58,8 @@ export function prijsPlan(p: PrijsArtikel, aankoop: number, keuze: PrijsKeuze = 
     verkoop = Math.max(oudeVerkoop, prijsUitFactor(inkoop, p.factor));
     bron = 'FACTOR';
   } else if (keuze.margeBehouden && nieuweAankoop && oudeInkoop != null) {
-    const marge = margeUit(oudeVerkoop, oudeInkoop);
+    const van = keuze.margeVan ?? { inkoopprijs: oudeInkoop, verkoopprijs: oudeVerkoop };
+    const marge = van.inkoopprijs != null ? margeUit(van.verkoopprijs, van.inkoopprijs) : null;
     if (marge != null) {
       factor = marge.factor ?? Math.round(marge.ratio * 1000) / 1000;
       bewaarFactor = marge.factor;
