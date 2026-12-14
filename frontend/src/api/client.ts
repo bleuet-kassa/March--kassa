@@ -169,6 +169,7 @@ export async function afrekenen(input: {
     const body = await res.json().catch(() => null);
     const fout: ApiFout = new Error(body?.message ?? 'Afrekenen mislukt');
     if (typeof body?.code === 'string') fout.code = body.code;
+    if (Array.isArray(body?.prijzen)) fout.prijzen = body.prijzen;
     fout.status = res.status;
     throw fout;
   }
@@ -652,7 +653,7 @@ export function controleerTht(): Promise<{ verlopen: unknown[]; bijna: unknown[]
 }
 
 // Fout van de server: de melding, plus (soms) een code zoals THT_BEVESTIGEN.
-export type ApiFout = Error & { code?: string; status?: number };
+export type ApiFout = Error & { code?: string; status?: number; prijzen?: { productId: string; prijs: number }[] }; // prijzen: bij PRIJS_GEWIJZIGD aan de kassa
 async function jsonOrThrow(res: Response) {
   if (!res.ok) {
     const body = await res.json().catch(() => null);

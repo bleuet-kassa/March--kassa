@@ -196,6 +196,7 @@ export class SalesService {
       const uniek = [...new Map(gewijzigdePrijzen.map((g) => [g.productId, g])).values()];
       throw new ConflictException({
         code: 'PRIJS_GEWIJZIGD',
+        prijzen: uniek.map((g) => ({ productId: g.productId, prijs: g.nu })), // de kassa zet ze meteen op het ticket
         message: `De prijs is intussen gewijzigd: ${uniek.slice(0, 3).map((g) => `${g.naam} ${euroNl(g.was)} → ${euroNl(g.nu)}`).join(', ')}${uniek.length > 3 ? ` en nog ${uniek.length - 3}` : ''}. Er is niets afgerekend.`,
       });
     }

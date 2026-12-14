@@ -75,10 +75,10 @@ export class ProductsService {
     });
   }
 
-  // Diversen per btw-voet: één vrij-bedrag-artikel per actief tarief boven 0%, enkel voor beheerders
-  // (klantvraag 2026-12-13; op 2026-11-24 gingen deze knoppen voor iedereen weg). De artikels blijven
-  // op niet-actief staan, zodat ze nergens anders opduiken: niet bij Beheer, niet in het zoekvak van
-  // de kassa en niet in de webshop. Ontbreekt er een voor een tarief, dan wordt het aangemaakt.
+  // Diversen per btw-voet: één vrij-bedrag-artikel per actief tarief boven 0%. De kassa toont de
+  // knoppen enkel als een beheerder de rekening maakt (klantvraag 2026-12-14). De artikels blijven op
+  // niet-actief staan, zodat ze nergens anders opduiken: niet bij Beheer, niet in het zoekvak van de
+  // kassa en niet in de webshop. Ontbreekt er een voor een tarief, dan wordt het aangemaakt.
   async diversen() {
     const tarieven = await this.prisma.btwTarief.findMany({ where: { actief: true, percentage: { gt: 0 } }, orderBy: { percentage: 'asc' } });
     const uit: Prisma.ProductGetPayload<{ include: { btwTarief: true } }>[] = [];
@@ -104,13 +104,14 @@ export class ProductsService {
     return p;
   }
 
-  // Zoek een product op barcode — de kern van het scannen aan de kassa.
+  // Zoek een product op barcode — de kern van het scannen aan de kassa. Een verwijderd artikel telt
+  // niet mee: de kassa biedt dan aan om de code aan het juiste artikel te koppelen.
   async findByBarcode(barcode: string) {
     const product = await this.prisma.product.findUnique({
       where: { barcode },
       include: { btwTarief: true },
     });
-    if (!product) {
+    if (!product || !product.actief) {
       throw new NotFoundException(`Geen product met barcode ${barcode}`);
     }
     return product;
@@ -378,20 +379,24 @@ export class ProductsService {
     return null;
   }
 
-  // Barcode en interne code moeten uniek zijn (behalve op het product zelf).
+  // Barcode en interne code moeten uniek zijn (behalve op het product zelf). Hoort de barcode nog bij
+  // een verwijderd (niet-actief) artikel, dan komt ze daar vrij: het echte product heeft ze nodig.
   private async controleerUniek(
     barcode?: string | null,
     interneCode?: string | null,
     eigenId?: string | null,
     db: Db = this.prisma,
   ) {
+    let vrijTeMaken: string | null = null;
     if (barcode?.trim()) {
       const b = await db.product.findUnique({ where: { barcode: barcode.trim() } });
-      if (b && b.id !== eigenId) throw new BadRequestException(`Barcode ${barcode} is al in gebruik.`);
+      if (b && b.id !== eigenId && b.actief) throw new BadRequestException(`Barcode ${barcode} is al in gebruik.`);
+      if (b && b.id !== eigenId) vrijTeMaken = b.id;
     }
     if (interneCode?.trim()) {
       const c = await db.product.findUnique({ where: { interneCode: interneCode.trim() } });
       if (c && c.id !== eigenId) throw new BadRequestException(`Interne code ${interneCode} is al in gebruik.`);
     }
+    if (vrijTeMaken) await db.product.update({ where: { id: vrijTeMaken }, data: { barcode: null } });
   }
 }

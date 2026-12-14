@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Patch, Query } from '@nestjs/common';
 import { ProductsService, ProductInput } from './products.service';
-import { Rollen } from '../auth/auth.guard';
+import { Recht } from '../auth/auth.guard';
 
 @Controller('producten')
 export class ProductsController {
@@ -24,8 +24,9 @@ export class ProductsController {
     return this.products.speciaal();
   }
 
-  // GET /producten/diversen -> knoppen Diversen per btw-voet aan de kassa (enkel beheerders)
-  @Rollen('BEHEER', 'BEHEERDER')
+  // GET /producten/diversen -> knoppen Diversen per btw-voet aan de kassa. De kassa toont ze enkel
+  // als de gekozen verkoper een beheerder is; de kassa zelf is meestal met een gewoon account aangemeld.
+  @Recht('kassa')
   @Get('diversen')
   diversen() {
     return this.products.diversen();

@@ -31,6 +31,7 @@ import { getVerkoper } from '../auth';
 import { drukEtiketAf, parseWeegBarcode } from '../etiket';
 import { DiversenKnoppen } from './kassa/Diversen';
 import {
+  cacheProducten,
   getCachedProduct,
   getCachedProducten,
   ververCache,
@@ -317,13 +318,22 @@ export function Kassa() {
   const bonnenRef = useRef(bonnen);
   bonnenRef.current = bonnen;
   function pasPrijzenToe(lijst: ProductVol[]) {
-    const perId = new Map(lijst.map((p) => [p.id, p]));
+    zetPrijzen(new Map(lijst.map((p) => [p.id, p.eenheid === 'KG' || p.isStatiegeld ? Number(p.verkoopprijs) : rond5(Number(p.verkoopprijs))])));
+  }
+  // De server weigerde af te rekenen omdat een prijs intussen wijzigde, en stuurde de nieuwe prijzen
+  // mee: die meteen overnemen, op de tickets en in de lokale lijst. Zo lukt de volgende poging ook
+  // als de lijst niet ververst raakt (zwakke wifi) of het artikel intussen verwijderd is.
+  function neemServerPrijzen(nieuw: { productId: string; prijs: number }[]) {
+    const perId = new Map(nieuw.map((x) => [x.productId, x.prijs]));
+    cacheProducten(getCachedProducten().map((p) => (perId.has(p.id) ? { ...p, verkoopprijs: String(perId.get(p.id)) } : p)));
+    setProducten(getCachedProducten());
+    zetPrijzen(perId);
+  }
+  function zetPrijzen(perId: Map<string, number>) {
     const nieuwePrijs = (l: Lijn) => {
       if (l.vrijBedrag || l.cadeaubon) return null;
-      const p = perId.get(l.productId);
-      if (!p) return null;
-      const prijs = p.eenheid === 'KG' || p.isStatiegeld ? Number(p.verkoopprijs) : rond5(Number(p.verkoopprijs));
-      return Math.abs(prijs - l.prijs) < 0.0001 ? null : prijs;
+      const prijs = perId.get(l.productId);
+      return prijs == null || Math.abs(prijs - l.prijs) < 0.0001 ? null : prijs;
     };
     const euroKort = (n: number) => `€ ${n.toFixed(2).replace('.', ',')}`;
     // De melding per ticket: wat er op dát ticket veranderde.
@@ -560,17 +570,15 @@ export function Kassa() {
     setNieuwArtikel(null);
   }
 
-  // Een onbekende streepjescode gekoppeld aan een bestaand artikel: cache verversen (zodat de
-  // volgende scan het meteen vindt) en het artikel op het ticket zetten, want er werd gescand om
-  // het te verkopen.
+  // Een onbekende streepjescode gekoppeld aan een bestaand artikel: het artikel op het ticket
+  // zetten (er werd gescand om het te verkopen) en dan pas de cache verversen. Niet omgekeerd:
+  // tijdens het verversen kan er al afgerekend of nog eens gescand worden.
   async function codeGekoppeld(p: ProductVol) {
     setKoppelCode(null); setKoppelScan(false);
-    await ververCache();
-    const lijst = getCachedProducten();
-    setProducten(lijst);
-    pasPrijzenToe(lijst);
-    kiesProduct(lijst.find((x) => x.id === p.id) ?? p);
+    kiesProduct(p);
     inputRef.current?.focus();
+    await ververCache();
+    neemCache();
   }
 
   // Verwerkt één gescande/ingetikte code (barcode of weeg-etiket).
@@ -976,10 +984,11 @@ export function Kassa() {
         setTicket(lokaalTicket(key));
         sluitVerkochtBon(gesloten);
       } else if ((e as ApiFout).code === 'PRIJS_GEWIJZIGD') {
-        // Nieuwe prijzen ophalen en op het ticket zetten (met piep en melding bij dit ticket); de
-        // kassier kijkt het totaal na en rekent opnieuw af.
-        await laadData();
+        // De nieuwe prijzen op het ticket zetten (met piep en melding bij dit ticket); de kassier
+        // kijkt het totaal na en rekent opnieuw af.
+        neemServerPrijzen((e as ApiFout).prijzen ?? []);
         setFout(`${(e as ApiFout).message} Kijk het totaal na en reken opnieuw af.`);
+        await laadData();
       } else {
         setFout(e instanceof Error ? e.message : 'Afrekenen mislukt');
       }
@@ -1148,14 +1157,14 @@ export function Kassa() {
         )}
 
         {/* Volgorde: cadeaubon -> diversen -> leeggoed -> nieuw artikel. Diversen (per btw-voet) is er
-            enkel voor beheerders (2026-12-13); voor de anderen gaat alles via een eigen artikel. */}
+            enkel als de gekozen verkoper een beheerder is; voor de anderen gaat alles via een eigen artikel. */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
           {speciaal.filter((sp) => sp.interneCode === 'CADEAU').map((sp) => (
             <button key={sp.id} onClick={() => voegVrijBedrag(sp)} style={diversenKnop}>
               {sp.naam}
             </button>
           ))}
-          <DiversenKnoppen kies={voegVrijBedrag} stijl={{ ...diversenKnop, background: '#fff7ed', borderColor: '#fed7aa', color: '#9a3412' }} />
+          <DiversenKnoppen verkoperRol={verkopers.find((v) => v.id === bon.verkoperId)?.rol} kies={voegVrijBedrag} stijl={{ ...diversenKnop, background: '#fff7ed', borderColor: '#fed7aa', color: '#9a3412' }} />
           <button onClick={() => { setLeegTelling({}); setLeeggoedOpen(true); }} style={{ ...diversenKnop, background: '#f0f9ff', borderColor: '#bae6fd', color: '#075985' }}>
             ♻ Leeggoed terug
           </button>

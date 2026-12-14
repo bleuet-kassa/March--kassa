@@ -504,13 +504,12 @@ export class FacturenService {
       if (!al) nieuweCodes.set(r.barcode, { nr: i + 1, naam: r.naam });
     }
     if (nieuweCodes.size) {
-      const bezet = await this.prisma.product.findMany({ where: { barcode: { in: [...nieuweCodes.keys()] } }, select: { barcode: true, naam: true, actief: true } });
+      // Een code van een verwijderd artikel is vrij: het nieuwe artikel neemt ze over (zie createIn).
+      const bezet = await this.prisma.product.findMany({ where: { barcode: { in: [...nieuweCodes.keys()] }, actief: true }, select: { barcode: true, naam: true } });
       if (bezet.length) {
         const b = bezet[0];
         const nr = nieuweCodes.get(b.barcode as string)?.nr;
-        throw new BadRequestException(b.actief
-          ? `Regel ${nr}: streepjescode ${b.barcode} hoort al bij "${b.naam}". Koppel de lijn aan dat artikel in plaats van een nieuw artikel te maken.`
-          : `Regel ${nr}: streepjescode ${b.barcode} hoort bij het verwijderde artikel "${b.naam}". Zet dat artikel terug actief in Beheer en koppel de lijn eraan, of laat de streepjescode leeg.`);
+        throw new BadRequestException(`Regel ${nr}: streepjescode ${b.barcode} hoort al bij "${b.naam}". Koppel de lijn aan dat artikel in plaats van een nieuw artikel te maken.`);
       }
     }
     if (teHoog.length && !input?.prijsBevestigd) {
