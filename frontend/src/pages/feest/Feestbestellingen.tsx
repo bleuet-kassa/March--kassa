@@ -41,6 +41,14 @@ export function Feestbestellingen() {
   }, [laad, laadMail]);
   // Een collega kan intussen iets gewijzigd hebben: verversen bij terugkeer naar het overzicht.
   useEffect(() => { if (!id) void laad(); }, [id, tab, laad]);
+  // Klanten kiezen zelf hun uur: het overzicht volgt mee zolang het open staat.
+  useEffect(() => {
+    if (id || tab !== 'overzicht') return;
+    const kijk = () => { if (document.visibilityState === 'visible') void laad(); };
+    const t = setInterval(kijk, 60_000);
+    document.addEventListener('visibilitychange', kijk);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', kijk); };
+  }, [id, tab, laad]);
 
   const vervang = useCallback((b: Bestelling) => setAlle((v) => (v ? (v.some((x) => x.id === b.id) ? v.map((x) => (x.id === b.id ? b : x)) : [...v, b]) : v)), []);
   const ga = (scherm: string, best?: string, wijzig = false, vervangen = false) => { setParams({ scherm, ...(best ? { b: best } : {}), ...(wijzig ? { wijzig: '1' } : {}) }, { replace: vervangen }); window.scrollTo({ top: 0 }); };

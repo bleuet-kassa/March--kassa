@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import { downloadExcel, feest, type Bestelling } from './api';
+import { downloadExcel, feest, type Bestelling, type VerdeelRij } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, Label, plusDagen, rij, StatusLabel, stil, useActie, vandaag,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, Label, plusDagen, rij, StatusLabel, stil, useActie, vandaag,
 } from './basis';
 
 // Overzicht: wie bestelde wat, wat is betaald en wanneer wordt het afgehaald.
@@ -9,18 +9,19 @@ const FILTERS: [string, string, (b: Bestelling) => boolean][] = [
   ['ALLES', 'Alles', (b) => b.status !== 'GEANNULEERD'],
   ['SALDO', 'Nog te betalen', (b) => b.status !== 'GEANNULEERD' && b.saldo > 0],
   ['BEVESTIGEN', 'Nog te bevestigen', (b) => teBevestigen(b)],
+  ['KIEST', 'Klant kiest nog', klantKiest],
   ['ZONDER', 'Zonder dag of uur', (b) => b.status !== 'GEANNULEERD' && b.status !== 'AFGEHAALD' && (!b.afhaalDag || !b.afhaalTijd)],
   ['NAKIJKEN', 'Betaling nakijken', (b) => b.nietInKassa || b.ticketZoeken || b.betalingen.some((p) => p.probleem) || b.betaalstatus === 'TE_VEEL' || b.betaalstatus === 'TERUG'],
   ['WEG', 'Geannuleerd', (b) => b.status === 'GEANNULEERD'],
 ];
-const teBevestigen = (b: Bestelling) => !['GEANNULEERD', 'AFGEHAALD'].includes(b.status) && (!b.bevestigdOp || b.bevestigingVerouderd);
+const teBevestigen = (b: Bestelling) => !['GEANNULEERD', 'AFGEHAALD'].includes(b.status) && (!b.bevestigdOp || b.bevestigingVerouderd) && !klantKiest(b);
 const zoekTekst = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Bestelling[]; mailAan: boolean; open: (id: string) => void; herlaad: () => Promise<void>; nieuw: () => void }) {
   const [filter, setFilter] = useState('ALLES');
   const [dag, setDag] = useState('');
   const [zoek, setZoek] = useState('');
-  const [verdeling, setVerdeling] = useState<{ dag: string; lijst: { id: string; nummer: string; naam: string; tijd: string | null }[] } | null>(null);
+  const [verdeling, setVerdeling] = useState<{ dag: string; lijst: VerdeelRij[] } | null>(null);
   const [voortgang, setVoortgang] = useState('');
   const stop = useRef(false);
   const actie = useActie();
@@ -52,7 +53,12 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
   const saldo = telt.reduce((s, b) => s + Math.max(b.saldo, 0), 0);
   const teMailen = lijst.filter((b) => teBevestigen(b) && b.email && b.afhaalDag && b.afhaalTijd);
 
-  async function mailAlles() {
+  // Nog geen uur: deze klanten krijgen de vraag om zelf te kiezen. Kan tot de dag voor de afhaling.
+  const teVragen = lijst.filter((b) => teBevestigen(b) && b.email && !b.afhaalTijd && (!b.afhaalDag || b.afhaalDag > vandaag()));
+  const namen = (l: Bestelling[]) => `${l.slice(0, 8).map((b) => `${b.nummer} ${b.naam}`).join(', ')}${l.length > 8 ? ', …' : ''}`;
+  const zonderDag = teVragen.filter((b) => !b.afhaalDag).length;
+
+  async function mailAlles(teMailen: Bestelling[]) {
     stop.current = false;
     let goed = 0; const mis: string[] = [];
     for (const [i, b] of teMailen.entries()) {
@@ -63,7 +69,7 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
     setVoortgang('');
     await herlaad();
     if (mis.length) throw new Error(`${goed} verstuurd, ${mis.length} niet: ${mis.join(' · ')}`);
-    return `${goed} ${goed === 1 ? 'bevestiging' : 'bevestigingen'} verstuurd.${stop.current ? ' Je stopte voor het einde.' : ''}`;
+    return `${goed} ${goed === 1 ? 'mail' : 'mails'} verstuurd.${stop.current ? ' Je stopte voor het einde.' : ''}`;
   }
 
   function drukDag() {
@@ -97,7 +103,8 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
         <span style={{ ...rij, marginLeft: 'auto' }}>
           <button type="button" onClick={() => actie.doe(async () => drukDag())} disabled={!lijst.length} style={btnGrijs}>Afdrukken</button>
           <button type="button" onClick={() => actie.doe(downloadExcel)} style={btnGrijs}>Excel</button>
-          {mailAan && teMailen.length > 0 && <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`${teMailen.length} ${teMailen.length === 1 ? 'klant krijgt' : 'klanten krijgen'} nu een bevestiging per mail: ${teMailen.slice(0, 8).map((b) => `${b.nummer} ${b.naam}`).join(', ')}${teMailen.length > 8 ? ', …' : ''}. Versturen?`, mailAlles)} style={btnBlauw}>Mail {teMailen.length} bevestigingen</button>}
+          {mailAan && teMailen.length > 0 && <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`${teMailen.length} ${teMailen.length === 1 ? 'klant krijgt' : 'klanten krijgen'} nu een bevestiging per mail: ${namen(teMailen)}. Versturen?`, () => mailAlles(teMailen))} style={btnBlauw}>Mail {teMailen.length} {teMailen.length === 1 ? 'bevestiging' : 'bevestigingen'}</button>}
+          {mailAan && teVragen.length > 0 && <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`${teVragen.length} ${teVragen.length === 1 ? 'klant krijgt' : 'klanten krijgen'} nu een mail om zelf een vrij uur te kiezen: ${namen(teVragen)}.${zonderDag ? ` ${zonderDag === teVragen.length ? (zonderDag === 1 ? 'Deze klant kiest' : 'Deze klanten kiezen') : `${zonderDag} daarvan ${zonderDag === 1 ? 'kiest' : 'kiezen'}`} ook zelf de dag, uit alle open dagen.` : ''} Versturen?`, () => mailAlles(teVragen))} style={btnBlauw}>Laat {teVragen.length} {teVragen.length === 1 ? 'klant' : 'klanten'} een uur kiezen</button>}
         </span>
       </div>
       {voortgang && <div style={{ ...rij, margin: '10px 0' }}><b>{voortgang}</b><button type="button" onClick={() => { stop.current = true; }} style={btnGrijs}>Stoppen</button></div>}
@@ -107,7 +114,7 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
         <div style={{ ...kaart, borderColor: '#93c5fd' }}>
           <b>Voorstel voor {dagLang(verdeling.dag)}</b>
           <div style={{ ...stil, margin: '4px 0 8px' }}>De bestellingen zonder uur, gespreid over de rustigste momenten. Er verandert niets tot je het goedkeurt.</div>
-          <div style={{ maxHeight: 260, overflowY: 'auto' }}>{verdeling.lijst.map((v) => <div key={v.id} style={{ padding: '4px 0' }}><b>{v.tijd ?? 'geen plaats'}</b> · {v.nummer} {v.naam}</div>)}</div>
+          <div style={{ maxHeight: 260, overflowY: 'auto' }}>{verdeling.lijst.map((v) => <div key={v.id} style={{ padding: '4px 0' }}><b>{v.tijd ?? 'geen plaats'}</b> · {v.nummer} {v.naam}{v.klantKiest && <span style={{ color: '#1e40af' }}> · kreeg de link en kan nog zelf kiezen</span>}</div>)}</div>
           <div style={{ ...rij, marginTop: 10 }}>
             <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { const r = await feest.verdeelToepassen(verdeling.dag, verdeling.lijst.filter((v) => v.tijd)); setVerdeling(null); await herlaad(); if (r.niet.length) throw new Error(`${r.gedaan} uren ingevuld. Niet gelukt: ${r.niet.join(' · ')}`); return `${r.gedaan} uren ingevuld.`; })} style={btnGroen}>Goedkeuren</button>
             <button type="button" onClick={() => setVerdeling(null)} style={btnGrijs}>Niet doen</button>

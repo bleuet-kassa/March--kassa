@@ -34,7 +34,9 @@ export const aantalTekst = (l: { aantal: number; eenheid: string }) => (l.eenhei
 
 export const HERKOMST: [string, string][] = [['PAPIER', 'Papier'], ['MAIL', 'Mail'], ['SMS', 'Sms'], ['WHATSAPP', 'WhatsApp'], ['TELEFOON', 'Telefoon'], ['WINKEL', 'Winkel']];
 export const WIJZEN: [string, string][] = [['BANCONTACT', 'Bancontact'], ['CASH', 'Cash'], ['KAART', 'Kaart'], ['QR', 'QR-code'], ['OVERSCHRIJVING', 'Overschrijving'], ['CADEAUBON', 'Cadeaubon'], ['MAALTIJDCHEQUE', 'Maaltijdcheques'], ['ANDERE', 'Andere']];
-export const VIA: Record<string, string> = { MAIL: 'mail', MAILPROGRAMMA: 'mail', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon' };
+export const VIA: Record<string, string> = { MAIL: 'mail', MAILPROGRAMMA: 'mail', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon', KLANT: 'de link' };
+// De klant heeft de link om zelf een uur te kiezen, maar koos nog niet.
+export const klantKiest = (b: Bestelling) => !b.afhaalTijd && !!b.keuzeGevraagdOp && !(b.bevestigdOp && b.bevestigdOp > b.keuzeGevraagdOp) && !['GEANNULEERD', 'AFGEHAALD'].includes(b.status);
 
 // --- Kleine labels -----------------------------------------------------------------------------
 const KLEUR: Record<string, [string, string]> = { groen: ['#dcfce7', '#166534'], oranje: ['#ffedd5', '#9a3412'], rood: ['#fee2e2', '#991b1b'], grijs: ['#f3f4f6', '#374151'], blauw: ['#dbeafe', '#1e40af'] };
@@ -56,7 +58,7 @@ export function StatusLabel({ b }: { b: Bestelling }) {
   return (
     <>
       {b.status === 'KLAAR' && <Label kleur="blauw">Klaargezet</Label>}
-      {b.mailFout ? <Label kleur="rood">Mail niet vertrokken</Label> : b.bevestigingVerouderd ? <Label kleur="oranje">Opnieuw bevestigen</Label> : b.bevestigdOp ? <Label kleur="groen">Bevestigd</Label> : <Label kleur="grijs">Nog te bevestigen</Label>}
+      {b.mailFout ? <Label kleur="rood">Mail niet vertrokken</Label> : klantKiest(b) ? <Label kleur="blauw">Klant kiest nog</Label> : b.bevestigingVerouderd ? <Label kleur="oranje">Opnieuw bevestigen</Label> : b.bevestigdOp ? <Label kleur="groen">{b.bevestigdVia === 'KLANT' ? 'Klant koos zelf' : 'Bevestigd'}</Label> : <Label kleur="grijs">Nog te bevestigen</Label>}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Betaalwijze, Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import * as ExcelJS from 'exceljs';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
@@ -24,7 +25,7 @@ import {
 // dagontvangsten komt.
 
 export type Wie = { id?: string | null; naam: string | null; rol: string | null };
-type Tx = Prisma.TransactionClient;
+export type Tx = Prisma.TransactionClient;
 type Instellingen = {
   naam: string; adres: string; plaats: string; telefoon: string; email: string;
   slotMinuten: number; maxPerSlot: number; wijzigDagen: number; extras: FeestExtra[];
@@ -35,10 +36,13 @@ const SLEUTEL = 'feest.instellingen';
 const AFDELING = 'Feestmenu';
 const TICKETS_DAGEN = 75; // zover terug zoeken we kassatickets van feestmenu's
 const SLOT_OPTIES = [10, 15, 20, 30, 60];
-const VOL = { lijnen: { orderBy: { volgorde: 'asc' } }, betalingen: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.FeestbestellingInclude;
-type Vol = Prisma.FeestbestellingGetPayload<{ include: typeof VOL }>;
+const KEUZE_DAGEN = 28; // zover vooruit kiest een klant zelf, als er nog geen dag vastligt
+const KEUZE_VIA = ['MAILPROGRAMMA', 'WHATSAPP', 'SMS'];
+export const VOL = { lijnen: { orderBy: { volgorde: 'asc' } }, betalingen: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.FeestbestellingInclude;
+export type Vol = Prisma.FeestbestellingGetPayload<{ include: typeof VOL }>;
 type Ticket = { id: string; datum: Date; totaal: number; betaalwijze: string | null; geannuleerd: boolean; hier: boolean };
 const SLEUTEL_VERKOOP = 'feest:'; // kassaverkopen die hier ingeslagen werden
+const VIA_NAAM: Record<string, string> = { MAIL: 'e-mail', MAILPROGRAMMA: 'het eigen mailprogramma', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon' };
 
 const zonderAdressen = (s: string) => s.replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, '[adres]');
 const siteUrl = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://kassa-5w5f.onrender.com').replace(/\/$/, '');
@@ -200,7 +204,7 @@ export class FeestService {
 
   // Dag en uur nakijken, binnen een transactie die de dag vergrendelt: twee toestellen tegelijk
   // kunnen een slot zo nooit overvol maken. Een beheerder mag bewust afwijken (forceer).
-  private async controleerSlot(tx: Tx, id: string | null, dag: string | null, tijd: string | null, forceer: boolean, wie: Wie) {
+  async controleerSlot(tx: Tx, id: string | null, dag: string | null, tijd: string | null, forceer: boolean, wie: Wie) {
     if (!dag) { if (tijd) throw new BadRequestException('Kies eerst een afhaaldag.'); return; }
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(7312, hashtext(${dag}))`;
     const admin = isAdminRol(wie.rol);
@@ -221,17 +225,28 @@ export class FeestService {
     }
   }
 
+  // De uren die een klant zelf nog kan kiezen. Wat vol is, staat er niet bij. Ligt de dag vast, dan
+  // enkel die dag (kiezen kan tot de dag ervoor); anders elke open dag, zo ver vooruit dat de keuken
+  // het nog op tijd weet.
+  async vrijeMomenten(afhaalDag: string | null): Promise<{ iso: string; uren: { tijd: string; tot: string }[] }[]> {
+    const nu = vandaag();
+    if (afhaalDag && afhaalDag <= nu) return [];
+    const vooruit = afhaalDag ? 0 : Math.max(1, (await this.instellingen()).wijzigDagen);
+    const dagen = await this.dagenMetStand(afhaalDag ?? plusDagen(nu, vooruit), afhaalDag ? 1 : Math.max(1, KEUZE_DAGEN - vooruit));
+    return dagen.map((d) => ({ iso: d.iso, uren: d.slots.filter((s) => s.bezet < s.max).map((s) => ({ tijd: s.tijd, tot: s.tot })) })).filter((d) => d.uren.length);
+  }
+
   async verdeelVoorstel(dag: string) {
     if (!isDatum(dag)) throw new BadRequestException('Ongeldige datum.');
     const [d] = await this.dagen(dag, 1);
     if (!d.open) throw new BadRequestException(`${dagLang(dag)} staat dicht.`);
-    const best = await this.prisma.feestbestelling.findMany({ where: { afhaalDag: dag, status: { not: 'GEANNULEERD' } }, select: { id: true, nummer: true, naam: true, afhaalTijd: true, status: true }, orderBy: { volgnummer: 'asc' } });
+    const best = await this.prisma.feestbestelling.findMany({ where: { afhaalDag: dag, status: { not: 'GEANNULEERD' } }, select: { id: true, nummer: true, naam: true, afhaalTijd: true, status: true, keuzeGevraagdOp: true }, orderBy: { volgnummer: 'asc' } });
     const bezet = new Map<string, number>();
     for (const b of best) if (b.afhaalTijd) bezet.set(b.afhaalTijd, (bezet.get(b.afhaalTijd) ?? 0) + 1);
     const tijden = slotTijden(d.van as string, d.tot as string, d.slotMinuten).filter((t) => dag > vandaag() || (dag === vandaag() && t > uurNu()));
     const zonder = best.filter((b) => !b.afhaalTijd && b.status !== 'AFGEHAALD');
     const gekozen = verdeel(tijden, bezet, d.maxPerSlot, zonder.length);
-    return zonder.map((b, i) => ({ id: b.id, nummer: b.nummer, naam: b.naam, tijd: gekozen[i] }));
+    return zonder.map((b, i) => ({ id: b.id, nummer: b.nummer, naam: b.naam, tijd: gekozen[i], klantKiest: !!b.keuzeGevraagdOp }));
   }
 
   async verdeelToepassen(dag: string, toewijzen: unknown, wie: Wie) {
@@ -257,18 +272,18 @@ export class FeestService {
   }
 
   // --- Bestellingen ---------------------------------------------------------------------------
-  private schrijf(tx: Tx | PrismaService, bestellingId: string, wie: Wie, t: string) {
+  schrijf(tx: Tx | PrismaService, bestellingId: string, wie: Wie, t: string) {
     return tx.feestlog.create({ data: { bestellingId, door: wie.naam, tekst: t.slice(0, 1000) } });
   }
 
-  private async ticketsVan(ids: (string | null)[], db: Tx | PrismaService = this.prisma): Promise<Map<string, Ticket>> {
+  async ticketsVan(ids: (string | null)[], db: Tx | PrismaService = this.prisma): Promise<Map<string, Ticket>> {
     const uniek = [...new Set(ids.filter((x): x is string => !!x))];
     if (!uniek.length) return new Map();
     const r = await db.verkoop.findMany({ where: { id: { in: uniek } }, select: { id: true, datum: true, totaal: true, betaalwijze: true, geannuleerd: true, idempotencyKey: true } });
     return new Map(r.map((v) => [v.id, { id: v.id, datum: v.datum, totaal: Number(v.totaal), betaalwijze: v.betaalwijze ? String(v.betaalwijze) : null, geannuleerd: v.geannuleerd, hier: !!v.idempotencyKey?.startsWith(SLEUTEL_VERKOOP) }]));
   }
 
-  private naarBuiten(b: Vol, tickets: Map<string, Ticket>) {
+  naarBuiten(b: Vol, tickets: Map<string, Ticket>) {
     const lijnen = b.lijnen.map((l) => ({ id: l.id, productId: l.productId, naam: l.naam, aantal: Number(l.aantal), eenheid: l.eenheid, prijs: Number(l.prijs), totaal: lijnCent(Number(l.prijs), Number(l.aantal), l.eenheid) / 100, isExtra: l.isExtra, geschat: l.geschat }));
     // Een betaling op een ticket dat in de kassa geannuleerd of verwijderd werd, telt niet meer.
     const betalingen = b.betalingen.map((p) => {
@@ -283,6 +298,7 @@ export class FeestService {
       id: b.id, nummer: b.nummer, naam: b.naam, telefoon: b.telefoon, email: b.email, personen: b.personen, allergieen: b.allergieen, opmerking: b.opmerking,
       origineel: b.origineel, herkomst: b.herkomst, afhaalDag: b.afhaalDag, afhaalTijd: b.afhaalTijd, status: b.status, versie: b.versie,
       bevestigdOp: b.bevestigdOp, bevestigdVia: b.bevestigdVia, bevestigingVerouderd: !!b.bevestigdOp && b.bevestigdInhoud !== inhoudVan(b), mailFout: b.mailFout,
+      keuzeGevraagdOp: b.keuzeGevraagdOp, keuzeGevraagdVia: b.keuzeGevraagdVia,
       afgehaaldOp: b.afgehaaldOp, aangemaaktDoor: b.aangemaaktDoor, gewijzigdDoor: b.gewijzigdDoor, createdAt: b.createdAt, updatedAt: b.updatedAt,
       lijnen, betalingen, totaal: totaalCent / 100, betaald: betaaldCent / 100, saldo, betaalstatus, geschat: lijnen.some((l) => l.geschat),
       // Betaald, maar het ticket is niet aangeduid: nog na te kijken.
@@ -776,17 +792,35 @@ export class FeestService {
     return null;
   }
 
-  private async bouw(b: Vol) {
+  // De geheime code van de link; pas gemaakt als ze nodig is en daarna altijd dezelfde.
+  private async keuzeLink(b: Vol): Promise<string> {
+    let code = b.keuzeCode;
+    if (!code) {
+      await this.prisma.feestbestelling.updateMany({ where: { id: b.id, keuzeCode: null }, data: { keuzeCode: randomBytes(18).toString('base64url') } });
+      code = (await this.prisma.feestbestelling.findUniqueOrThrow({ where: { id: b.id }, select: { keuzeCode: true } })).keuzeCode;
+    }
+    return `${siteUrl()}/afhalen/${code}`;
+  }
+
+  // Met een uur: de bevestiging. Zonder uur: de vraag aan de klant om zelf een vrij moment te kiezen.
+  // proef = voor een testmail: de link toont de pagina, maar bewaart geen keuze.
+  private async bouw(b: Vol, proef = false) {
     const inst = await this.instellingen();
     const buiten = this.naarBuiten(b, await this.ticketsVan(b.betalingen.map((p) => p.verkoopId)));
     const problemen: string[] = [];
     if (b.status === 'GEANNULEERD') problemen.push('De bestelling is geannuleerd.');
-    if (!b.afhaalDag) problemen.push('Kies eerst een afhaaldag.');
-    else if (!b.afhaalTijd) problemen.push('Kies eerst een tijdslot.');
+    if (b.status === 'AFGEHAALD' && !b.afhaalTijd) problemen.push('De bestelling is al afgehaald.');
+    const vrij = b.afhaalTijd || problemen.length ? [] : await this.vrijeMomenten(b.afhaalDag);
+    if (!b.afhaalTijd && !problemen.length && !vrij.length) {
+      problemen.push(!b.afhaalDag ? 'Er is geen enkel tijdslot vrij. Zet eerst afhaaldagen open bij Instellingen.'
+        : b.afhaalDag <= vandaag() ? 'Kies zelf een tijdslot. De klant kan dat maar tot de dag voor de afhaling.'
+        : `Op ${dagLang(b.afhaalDag)} is geen tijdslot meer vrij. Kies een andere dag.`);
+    }
     if (!inst.adres || !inst.telefoon) problemen.push('Vul eerst het adres en het telefoonnummer van de winkel in (tabblad Instellingen).');
-    if (problemen.length || !b.afhaalDag || !b.afhaalTijd) return { inst, problemen, bevestiging: null };
+    if (problemen.length) return { inst, problemen, bevestiging: null, keuze: null };
 
-    const [dag] = await this.dagen(b.afhaalDag, 1);
+    const keuze = b.afhaalTijd ? null : { link: `${await this.keuzeLink(b)}${proef ? '?proef=1' : ''}`, tot: b.afhaalDag ? plusDagen(b.afhaalDag, -1) : null };
+    const slotMinuten = b.afhaalDag ? (await this.dagen(b.afhaalDag, 1))[0].slotMinuten : inst.slotMinuten;
     const prod = new Map((await this.prisma.product.findMany({ where: { id: { in: inst.extras.map((e) => e.productId).filter((x): x is string => !!x) }, actief: true }, select: { id: true, verkoopprijs: true, eenheid: true, fotoUrl: true } })).map((p) => [p.id, p]));
     const voorstellen: Voorstel[] = inst.extras
       .filter((e) => e.inMail && (!e.productId || prod.has(e.productId)))
@@ -798,15 +832,15 @@ export class FeestService {
         return { titel: e.titel, prijs: p ? Number(p.verkoopprijs) : null, eenheid: p ? String(p.eenheid) : 'STUK', perPersoon: e.perPersoon, foto: foto && /^https?:\/\//.test(foto) ? foto : null };
       });
     const bevestiging = maakBevestiging({
-      nummer: b.nummer, naam: b.naam, telefoon: b.telefoon, email: b.email, personen: b.personen, allergieen: b.allergieen, afhaalDag: b.afhaalDag, afhaalTijd: b.afhaalTijd, slotMinuten: dag.slotMinuten,
-      lijnen: buiten.lijnen, totaal: buiten.totaal, betaald: buiten.betaald, saldo: buiten.saldo, geschat: buiten.geschat, voorstellen, uiterste: await this.uiterste(b.afhaalDag, inst.wijzigDagen),
+      nummer: b.nummer, naam: b.naam, telefoon: b.telefoon, email: b.email, personen: b.personen, allergieen: b.allergieen, afhaalDag: b.afhaalDag, afhaalTijd: b.afhaalTijd, slotMinuten, keuze, wijzigDagen: inst.wijzigDagen,
+      lijnen: buiten.lijnen, totaal: buiten.totaal, betaald: buiten.betaald, saldo: buiten.saldo, geschat: buiten.geschat, voorstellen, uiterste: b.afhaalDag ? await this.uiterste(b.afhaalDag, inst.wijzigDagen) : null,
     }, inst);
-    return { inst, problemen, bevestiging };
+    return { inst, problemen, bevestiging, keuze: keuze && { vasteDag: !!b.afhaalDag, van: vrij[0].iso, tot: vrij[vrij.length - 1].iso } };
   }
 
   async bevestiging(id: string) {
-    const { problemen, bevestiging } = await this.bouw(await this.vol(id));
-    return { problemen, bevestiging, mailAan: this.mail.geconfigureerd() };
+    const { problemen, bevestiging, keuze } = await this.bouw(await this.vol(id));
+    return { problemen, bevestiging, keuze, mailAan: this.mail.geconfigureerd() };
   }
 
   // Verstuurt de mail. Enkel na een klik van het personeel; nooit automatisch.
@@ -815,12 +849,13 @@ export class FeestService {
     this.mailtNu.add(id);
     try {
       const b = await this.vol(id);
-      const { problemen, bevestiging, inst } = await this.bouw(b);
+      const { problemen, bevestiging, keuze, inst } = await this.bouw(b);
       if (!bevestiging) throw new BadRequestException(problemen.join(' '));
       if (!b.email) throw new BadRequestException('Deze klant heeft geen e-mailadres.');
       if (!this.mail.geconfigureerd()) throw new BadRequestException('De mail is nog niet ingesteld. Een beheerder doet dat bij Instellingen. Gebruik intussen je eigen mailprogramma, WhatsApp of sms.');
       const inhoud = inhoudVan(b);
       if (b.bevestigdVia === 'MAIL' && b.bevestigdOp && b.bevestigdInhoud === inhoud && Date.now() - b.bevestigdOp.getTime() < 2 * 60 * 1000) return this.een(id); // dubbele klik
+      if (keuze && b.keuzeGevraagdVia === 'MAIL' && b.keuzeGevraagdOp && Date.now() - b.keuzeGevraagdOp.getTime() < 20 * 1000) return this.een(id);
       try {
         await this.mail.verstuur({ naar: b.email, onderwerp: bevestiging.onderwerp, html: bevestiging.html, tekst: bevestiging.tekst, antwoordAan: inst.email || undefined });
       } catch (e) {
@@ -829,7 +864,8 @@ export class FeestService {
         await this.prisma.feestbestelling.update({ where: { id }, data: { mailFout: fout } });
         throw new BadRequestException(`De mail is niet vertrokken: ${fout}`);
       }
-      await this.noteerBevestigd(id, 'MAIL', inhoud, wie);
+      if (keuze) await this.noteerGevraagd(id, 'MAIL', wie);
+      else await this.noteerBevestigd(id, 'MAIL', inhoud, wie);
       return this.een(id);
     } finally {
       this.mailtNu.delete(id);
@@ -839,7 +875,7 @@ export class FeestService {
   async testMail(id: string, naar: unknown) {
     const adres = String(naar ?? '').trim();
     if (!EMAIL.test(adres)) throw new BadRequestException('Geef een geldig e-mailadres.');
-    const { problemen, bevestiging, inst } = await this.bouw(await this.vol(id));
+    const { problemen, bevestiging, inst } = await this.bouw(await this.vol(id), true);
     if (!bevestiging) throw new BadRequestException(problemen.join(' '));
     if (!this.mail.geconfigureerd()) throw new BadRequestException('De mail is nog niet ingesteld. Een beheerder doet dat bij Instellingen.');
     try {
@@ -851,21 +887,33 @@ export class FeestService {
   }
 
   // WhatsApp, sms, papier of het eigen mailprogramma: het personeel duidt zelf aan dat het verstuurd is.
-  async bevestigdVia(id: string, via: unknown, wie: Wie) {
+  // vraag = het bericht met de link om zelf te kiezen (de klant kan intussen al gekozen hebben).
+  async bevestigdVia(id: string, via: unknown, vraag: boolean, wie: Wie) {
     if (!(VIA as readonly unknown[]).includes(via) || via === 'MAIL') throw new BadRequestException('Onbekende manier van bevestigen.');
     const b = await this.vol(id);
     if (b.status === 'GEANNULEERD') throw new BadRequestException('De bestelling is geannuleerd.');
+    if (vraag) {
+      if (!b.keuzeCode || !KEUZE_VIA.includes(String(via))) throw new BadRequestException('Kies eerst een afhaaldag en een tijdslot.');
+      await this.noteerGevraagd(id, String(via), wie);
+      return this.een(id);
+    }
     if (!b.afhaalDag || !b.afhaalTijd) throw new BadRequestException('Kies eerst een afhaaldag en een tijdslot.');
     await this.noteerBevestigd(id, String(via), inhoudVan(b), wie);
     return this.een(id);
   }
 
+  private async noteerGevraagd(id: string, via: string, wie: Wie) {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.feestbestelling.update({ where: { id }, data: { keuzeGevraagdOp: new Date(), keuzeGevraagdVia: via, mailFout: null } });
+      await this.schrijf(tx, id, wie, `Link om zelf een uur te kiezen verstuurd via ${VIA_NAAM[via]}`);
+    });
+  }
+
   private async noteerBevestigd(id: string, via: string, inhoud: string, wie: Wie) {
-    const namen: Record<string, string> = { MAIL: 'e-mail', MAILPROGRAMMA: 'het eigen mailprogramma', WHATSAPP: 'WhatsApp', SMS: 'sms', PAPIER: 'papier', TELEFOON: 'telefoon' };
     await this.prisma.$transaction(async (tx) => {
       await tx.feestbestelling.update({ where: { id }, data: { bevestigdOp: new Date(), bevestigdVia: via, bevestigdInhoud: inhoud, mailFout: null } });
       await tx.feestbestelling.updateMany({ where: { id, status: 'NIEUW' }, data: { status: 'BEVESTIGD' } });
-      await this.schrijf(tx, id, wie, `Bevestigd via ${namen[via]}`);
+      await this.schrijf(tx, id, wie, `Bevestigd via ${VIA_NAAM[via]}`);
     });
   }
 
@@ -911,7 +959,7 @@ export class FeestService {
       ws.addRow({
         nummer: b.nummer, naam: b.naam, telefoon: b.telefoon ?? '', email: b.email ?? '', personen: b.personen, dag: b.afhaalDag ? new Date(`${b.afhaalDag}T00:00:00Z`) : '', tijd: b.afhaalTijd ?? '',
         best: b.lijnen.filter((l) => !l.isExtra).map(t).join(', '), extras: b.lijnen.filter((l) => l.isExtra).map(t).join(', '), totaal: b.totaal, betaald: b.betaald, saldo: b.saldo,
-        status: b.status.toLowerCase(), bevestigd: b.bevestigdVia ? `${b.bevestigdVia.toLowerCase()}${b.bevestigingVerouderd ? ' (verouderd)' : ''}` : '', allergieen: b.allergieen ?? '', opmerking: b.opmerking ?? '',
+        status: b.status.toLowerCase(), bevestigd: b.bevestigdVia ? `${b.bevestigdVia === 'KLANT' ? 'klant koos zelf' : b.bevestigdVia.toLowerCase()}${b.bevestigingVerouderd ? ' (verouderd)' : ''}` : b.keuzeGevraagdOp && !b.afhaalTijd ? 'klant kiest nog' : '', allergieen: b.allergieen ?? '', opmerking: b.opmerking ?? '',
       });
     }
     ws.getColumn('dag').numFmt = 'dd/mm/yyyy';

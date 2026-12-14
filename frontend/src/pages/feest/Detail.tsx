@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getTicket, type Ticket as KassaTicketData } from '../../api/client';
 import { Innen, KassaTicket } from './Innen';
-import { feest, type Artikel, type Bestelling, type Betaling, type Bevestiging, type Extra } from './api';
+import { feest, type Artikel, type Bestelling, type Betaling, type BevestigStand, type Extra } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inp, kaart, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, WIJZEN,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, WIJZEN,
 } from './basis';
 
 // Eén bestelling: gegevens, betalingen met saldo, extra's bijverkopen, bevestigen en afhalen.
@@ -207,40 +207,42 @@ function Betalingen({ b, neem, toonTicket }: { b: Bestelling; neem: (b: Bestelli
 
 // --- Bevestiging -------------------------------------------------------------------------------------
 function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void }) {
-  const [data, setData] = useState<{ problemen: string[]; bevestiging: Bevestiging | null; mailAan: boolean } | null>(null);
+  const [data, setData] = useState<BevestigStand | null>(null);
   const [toon, setToon] = useState(false);
   const [viaVraag, setViaVraag] = useState<string | null>(null);
   const [testAdres, setTestAdres] = useState('');
   const actie = useActie();
   const { setFout } = actie;
   // Na elke wijziging (ook een betaling of een extra) klopt het voorbeeld weer.
-  const stand = `${b.versie}|${b.betaald}|${b.totaal}|${b.bevestigdOp}`;
+  const stand = `${b.versie}|${b.betaald}|${b.totaal}|${b.bevestigdOp}|${b.keuzeGevraagdOp}`;
   useEffect(() => {
     let weg = false;
     feest.bevestiging(b.id).then((d) => { if (!weg) setData(d); }).catch((e) => { if (!weg) setFout(e instanceof Error ? e.message : 'Laden mislukt'); });
     return () => { weg = true; };
   }, [b.id, stand, setFout]);
   const v = data?.bevestiging;
+  const keuze = data?.keuze; // nog geen uur: het bericht vraagt de klant om zelf te kiezen
   const open = (via: string, url: string) => { if (url.startsWith('http')) window.open(url, '_blank', 'noopener'); else window.location.href = url; setViaVraag(via); };
 
   return (
     <section style={kaart}>
-      <h3 style={kop}>Bevestiging naar de klant</h3>
+      <h3 style={kop}>{keuze ? 'De klant laten kiezen' : 'Bevestiging naar de klant'}</h3>
       <div style={{ marginBottom: 8 }}>
-        {b.bevestigdOp ? <>Bevestigd via {VIA[b.bevestigdVia ?? ''] ?? '?'} op {momentTekst(b.bevestigdOp)}.{b.bevestigingVerouderd && <b style={{ color: '#9a3412' }}> De bestelling is daarna gewijzigd: stuur een nieuwe bevestiging.</b>}</> : 'Nog niet bevestigd.'}
+        {klantKiest(b) ? <>De klant kreeg de link via {VIA[b.keuzeGevraagdVia ?? ''] ?? '?'} op {momentTekst(b.keuzeGevraagdOp as string)} en koos nog niet.</> : keuze ? null : b.bevestigdVia === 'KLANT' && b.bevestigdOp && !b.bevestigingVerouderd ? <>De klant koos dit moment zelf op {momentTekst(b.bevestigdOp)}.</> : b.bevestigdOp ? <>Bevestigd via {VIA[b.bevestigdVia ?? ''] ?? '?'} op {momentTekst(b.bevestigdOp)}.{b.bevestigingVerouderd && <b style={{ color: '#9a3412' }}> De bestelling is daarna gewijzigd: stuur een nieuwe bevestiging.</b>}</> : 'Nog niet bevestigd.'}
         {b.mailFout && <div style={{ color: '#b91c1c' }}>De laatste mail is niet vertrokken: {b.mailFout}</div>}
       </div>
+      {keuze && <p style={{ margin: '0 0 10px' }}>Er is nog geen uur. De klant krijgt een persoonlijke link en ziet enkel de vrije uren, {keuze.vasteDag ? `op ${dagLang(keuze.van)}` : `op alle open dagen van ${dagKort(keuze.van)} tot ${dagKort(keuze.tot)}. Ligt de dag al vast, vul die dan eerst in bij Wijzigen`}.</p>}
       {data?.problemen.map((p) => <div key={p} style={{ color: '#9a3412' }}>{p}</div>)}
       <ActieMelding actie={actie} />
       {v && (
         <>
           <div style={rij}>
-            {b.email && data?.mailAan && <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { neem(await feest.mail(b.id)); return 'De mail is verstuurd.'; })} style={btnGroen}>{actie.bezig ? 'Versturen…' : b.bevestigdOp ? 'Mail opnieuw sturen' : 'Stuur de mail'}</button>}
+            {b.email && data?.mailAan && <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { neem(await feest.mail(b.id)); return 'De mail is verstuurd.'; })} style={btnGroen}>{actie.bezig ? 'Versturen…' : (keuze ? b.keuzeGevraagdOp : b.bevestigdOp) ? 'Mail opnieuw sturen' : 'Stuur de mail'}</button>}
             {b.email && !data?.mailAan && v.mailto && <button type="button" onClick={() => open('MAILPROGRAMMA', v.mailto as string)} style={btnGroen}>Openen in mijn mailprogramma</button>}
             {v.whatsapp && <button type="button" onClick={() => open('WHATSAPP', v.whatsapp as string)} style={btnGrijs}>WhatsApp</button>}
             {v.sms && <button type="button" onClick={() => open('SMS', v.sms as string)} style={btnGrijs}>Sms</button>}
-            <button type="button" onClick={() => actie.doe(async () => { drukAf(`Bevestiging ${b.nummer}`, v.html); setViaVraag('PAPIER'); })} style={btnGrijs}>Afdrukken</button>
-            <button type="button" onClick={() => setViaVraag('TELEFOON')} style={btnGrijs}>Via telefoon bevestigd</button>
+            {!keuze && <button type="button" onClick={() => actie.doe(async () => { drukAf(`Bevestiging ${b.nummer}`, v.html); setViaVraag('PAPIER'); })} style={btnGrijs}>Afdrukken</button>}
+            {!keuze && <button type="button" onClick={() => setViaVraag('TELEFOON')} style={btnGrijs}>Via telefoon bevestigd</button>}
             <button type="button" onClick={() => setToon(!toon)} style={btnGrijs}>{toon ? 'Voorbeeld verbergen' : 'Voorbeeld bekijken'}</button>
           </div>
           {b.email && data && !data.mailAan && <p style={{ ...stil, margin: '8px 0 0' }}>De kassa kan nog niet zelf mailen: een beheerder stelt de mailbox in bij Instellingen. Intussen opent deze knop je eigen mailprogramma met de tekst al ingevuld.</p>}
@@ -248,7 +250,7 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
             <div style={{ background: '#fff7ed', border: '1px solid #fdba74', borderRadius: 8, padding: '10px 12px', marginTop: 10 }}>
               <div style={{ marginBottom: 8 }}>{viaVraag === 'TELEFOON' ? 'Heb je de klant dag, uur en ordernummer doorgegeven?' : viaVraag === 'PAPIER' ? 'Heb je de bevestiging aan de klant gegeven?' : 'Heb je het bericht verstuurd?'}</div>
               <div style={rij}>
-                <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { neem(await feest.bevestigd(b.id, viaVraag)); setViaVraag(null); return 'Aangeduid als bevestigd.'; })} style={btnBlauw}>Ja, bevestigd</button>
+                <button type="button" disabled={actie.bezig} onClick={() => actie.doe(async () => { neem(await feest.bevestigd(b.id, viaVraag, !!keuze)); setViaVraag(null); return keuze ? 'Aangeduid als verstuurd.' : 'Aangeduid als bevestigd.'; })} style={btnBlauw}>{keuze ? 'Ja, verstuurd' : 'Ja, bevestigd'}</button>
                 <button type="button" onClick={() => setViaVraag(null)} style={btnGrijs}>Nog niet</button>
               </div>
             </div>

@@ -1027,9 +1027,13 @@ model Feestbestelling {
   // Bevestiging naar de klant. inhoud = vingerafdruk van wat toen bevestigd werd: wijzigt de
   // bestelling daarna, dan is de bevestiging verouderd.
   bevestigdOp     DateTime?
-  bevestigdVia    String?   // MAIL | MAILPROGRAMMA | WHATSAPP | SMS | PAPIER | TELEFOON
+  bevestigdVia    String?   // MAIL | MAILPROGRAMMA | WHATSAPP | SMS | PAPIER | TELEFOON | KLANT (koos zelf via de link)
   bevestigdInhoud String?
   mailFout        String?
+  // Nog geen uur? Dan kan de klant zelf een vrij tijdslot kiezen op /afhalen/<keuzeCode>.
+  keuzeCode        String?   @unique // geheim: wie de link heeft, kan voor deze bestelling kiezen
+  keuzeGevraagdOp  DateTime? // wanneer de klant de link laatst kreeg
+  keuzeGevraagdVia String?   // MAIL | MAILPROGRAMMA | WHATSAPP | SMS
   afgehaaldOp     DateTime?
   versie      Int      @default(0) // twee mensen tegelijk aan dezelfde bestelling: de tweede krijgt een melding
   aangemaaktDoor String?

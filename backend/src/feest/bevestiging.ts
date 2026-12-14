@@ -15,7 +15,10 @@ export type Voorstel = { titel: string; prijs: number | null; eenheid: string; p
 export type Zaak = { naam: string; adres: string; plaats: string; telefoon: string; email: string };
 export type BevestigGegevens = {
   nummer: string; naam: string; telefoon: string | null; email: string | null; personen: number | null; allergieen: string | null;
-  afhaalDag: string; afhaalTijd: string; slotMinuten: number;
+  afhaalDag: string | null; afhaalTijd: string | null; slotMinuten: number;
+  // Nog geen uur: de klant kiest zelf via deze link, tot en met de dag "tot" (null = geen vaste dag).
+  keuze: { link: string; tot: string | null } | null;
+  wijzigDagen: number;
   lijnen: { naam: string; aantal: number; eenheid: string; prijs: number; totaal: number; geschat: boolean }[];
   totaal: number; betaald: number; saldo: number; geschat: boolean;
   voorstellen: Voorstel[];
@@ -44,8 +47,12 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
   const heeftMenu = b.lijnen.some((l) => /feestmenu/i.test(l.naam));
   const voor = b.personen ? ` voor ${b.personen} ${b.personen === 1 ? 'persoon' : 'personen'}` : '';
   const opening = heeftMenu ? `Je feestmenu${voor} is besteld.` : `Je bestelling${voor} is genoteerd.`;
-  const dag = dagLang(b.afhaalDag);
-  const uur = `tussen ${uurTekst(b.afhaalTijd)} en ${uurTekst(plusMinuten(b.afhaalTijd, b.slotMinuten))} uur`;
+  const dag = b.afhaalDag ? dagLang(b.afhaalDag) : '';
+  const keuze = b.keuze;
+  const dank = keuze ? 'Bedankt! Kies hieronder zelf wanneer je alles komt afhalen.' : 'Bedankt! Hieronder vind je alles op een rij.';
+  const wanneer = b.afhaalTijd ? `${dag}, tussen ${uurTekst(b.afhaalTijd)} en ${uurTekst(plusMinuten(b.afhaalTijd, b.slotMinuten))} uur`
+    : dag ? `${dag}, het uur kies je zelf` : 'de dag en het uur kies je zelf';
+  const vrij = `Je ziet enkel de uren die nog vrij zijn.${keuze?.tot ? ` Kies ten laatste op ${dagLang(keuze.tot)}.` : ''}`;
   const waar = [zaak.plaats, zaak.adres].filter(Boolean).join(', ');
   const ongeveer = b.geschat ? 'ongeveer ' : '';
   const betaalRegels: [string, string, boolean][] = [['Totaal', `${ongeveer}${euro(b.totaal)}`, false]];
@@ -56,20 +63,28 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
   const gewicht = b.geschat ? 'We wegen de artikels per kilo bij het klaarmaken. Daardoor kan het bedrag nog licht wijzigen.' : '';
   const allergie = b.allergieen ? `Je gaf dit door over allergieën: ${b.allergieen}` : 'Heeft iemand een allergie? Laat het ons dan zeker weten.';
   const bereik = [zaak.telefoon ? `bel ${zaak.telefoon}` : ''].filter(Boolean);
-  const uiterste = b.uiterste ? dagLang(b.uiterste) : null;
-  const toonVoorstellen = b.voorstellen.length > 0 && !!uiterste;
-  const onderwerp = `Je bestelling ${b.nummer} bij ${zaak.naam}: afhalen op ${dag}`;
+  // Tot wanneer wijzigen of bijbestellen kan. Zonder afhaaldag is dat nog geen datum.
+  const vooraf = b.wijzigDagen > 0 ? `${b.wijzigDagen} ${b.wijzigDagen === 1 ? 'dag' : 'dagen'} voor je afhaling` : 'de dag van je afhaling';
+  const totWanneer = b.uiterste ? `tot en met ${dagLang(b.uiterste)}` : !b.afhaalDag ? `tot ${vooraf}` : null;
+  const bijbestellen = b.uiterste ? `uiterlijk op ${dagLang(b.uiterste)}` : !b.afhaalDag ? `uiterlijk ${vooraf}` : null;
+  const toonVoorstellen = b.voorstellen.length > 0 && !!bijbestellen;
+  const onderwerp = `Je bestelling ${b.nummer} bij ${zaak.naam}: ${keuze ? 'kies je afhaalmoment' : `afhalen op ${dag}`}`;
 
   const cel = 'padding:7px 8px;border-bottom:1px solid #e5e7eb;vertical-align:top';
   const html = [
     `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937;max-width:620px;margin:0 auto">`,
     `<div style="border-bottom:3px solid ${BLAUW};padding-bottom:6px;margin-bottom:18px;font-family:Georgia,serif;font-size:28px;color:${BLAUW}">${esc(zaak.naam)}</div>`,
     `<p>Dag ${esc(b.naam)},</p>`,
-    `<p>${esc(opening)} Bedankt! Hieronder vind je alles op een rij.</p>`,
+    `<p>${esc(opening)} ${esc(dank)}</p>`,
     `<table cellpadding="0" cellspacing="0" width="100%" style="background:#f3f6fb;border-radius:8px;margin:14px 0 18px"><tr><td style="padding:14px 16px">`,
     `<div style="font-size:13px;color:#4b5563">Je ordernummer</div><div style="font-size:30px;font-weight:bold;color:${BLAUW};line-height:1.2">${esc(b.nummer)}</div>`,
-    `<div style="font-size:13px;color:#4b5563;margin-top:10px">Afhalen</div><div style="font-size:17px;font-weight:bold">${esc(dag)}, ${esc(uur)}</div>`,
+    `<div style="font-size:13px;color:#4b5563;margin-top:10px">Afhalen</div><div style="font-size:17px;font-weight:bold">${esc(wanneer)}</div>`,
     waar ? `<div style="margin-top:2px">${esc(waar)}</div>` : '',
+    ...(keuze ? [
+      `<table cellpadding="0" cellspacing="0" style="margin:14px 0 8px"><tr><td style="background:${BLAUW};border-radius:8px"><a href="${esc(keuze.link)}" style="display:inline-block;padding:13px 24px;color:#ffffff;font-size:17px;font-weight:bold;text-decoration:none">Kies je afhaalmoment</a></td></tr></table>`,
+      `<div style="font-size:14px">${esc(vrij)}</div>`,
+      `<div style="font-size:12px;color:#4b5563;margin-top:6px;word-break:break-all">Werkt de knop niet? Open dan ${esc(keuze.link)}</div>`,
+    ] : []),
     `<div style="margin-top:8px;font-size:14px">Breng je ordernummer mee.</div>`,
     `</td></tr></table>`,
     `<table cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;font-size:14px">`,
@@ -84,10 +99,10 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
       `<table cellpadding="0" cellspacing="0" width="100%">`,
       ...b.voorstellen.map((v) => `<tr>${v.foto ? `<td width="76" style="padding:6px 12px 6px 0;vertical-align:top"><img src="${esc(v.foto)}" width="64" height="64" alt="" style="border-radius:6px;display:block;object-fit:cover"></td>` : '<td width="1"></td>'}<td style="padding:6px 0;vertical-align:middle"><b>${esc(vraag(v.titel))}</b>${voorstelPrijs(v, b.personen) ? `<br><span style="font-size:14px;color:#4b5563">${esc(voorstelPrijs(v, b.personen))}</span>` : ''}</td></tr>`),
       `</table>`,
-      `<p style="margin:10px 0 0">Zin gekregen? Antwoord op deze mail${bereik.length ? ` of ${esc(bereik.join(' of '))}` : ''}, uiterlijk op ${esc(uiterste as string)}. Wij zetten het klaar bij je bestelling.</p>`,
+      `<p style="margin:10px 0 0">Zin gekregen? Antwoord op deze mail${bereik.length ? ` of ${esc(bereik.join(' of '))}` : ''}, ${esc(bijbestellen as string)}. Wij zetten het klaar bij je bestelling.</p>`,
       `</div>`,
     ] : []),
-    uiterste ? `<p>Iets wijzigen? Dat kan tot en met ${esc(uiterste)}. Vermeld dan je ordernummer.</p>` : '',
+    totWanneer ? `<p>Iets wijzigen? Dat kan ${esc(totWanneer)}. Vermeld dan je ordernummer.</p>` : '',
     `<p>Tot dan!<br>Het team van ${esc(zaak.naam)}</p>`,
     `<hr style="border:none;border-top:1px solid #d1d5db;margin:20px 0 10px">`,
     `<p style="font-size:12px;color:#6b7280">${[esc(zaak.naam), esc(zaak.adres), esc(zaak.telefoon), zaak.email ? `<a href="mailto:${esc(mailAdresVoorLink(zaak.email))}" style="color:#6b7280">${esc(zaak.email)}</a>` : ''].filter(Boolean).join(' · ')}</p>`,
@@ -99,8 +114,9 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
     `Dag ${b.naam},`, '',
     `${opening} Bedankt!`, '',
     `Ordernummer: ${b.nummer}`,
-    `Afhalen: ${dag}, ${uur}`,
+    `Afhalen: ${wanneer}`,
     ...(waar ? [`Waar: ${waar}`] : []),
+    ...(keuze ? ['', `Kies hier je afhaalmoment: ${keuze.link}`, vrij, ''] : []),
     'Breng je ordernummer mee.', '',
     ...b.lijnen.map((l) => `- ${aantalTekst(l)}${l.eenheid === 'KG' ? '' : ' x'} ${l.naam}: ${euro(l.totaal)}`),
     ...betaalRegels.map(([k, v]) => `${k}: ${v}`),
@@ -109,9 +125,9 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
     ...(toonVoorstellen ? [
       '', 'Heb je al gedacht aan…',
       ...b.voorstellen.map((v) => `- ${vraag(v.titel)}${voorstelPrijs(v, b.personen) ? ` ${voorstelPrijs(v, b.personen)}` : ''}`),
-      `Zin gekregen? Antwoord op ${antwoord}${bereik.length ? ` of ${bereik.join(' of ')}` : ''}, uiterlijk op ${uiterste}. Wij zetten het klaar bij je bestelling.`,
+      `Zin gekregen? Antwoord op ${antwoord}${bereik.length ? ` of ${bereik.join(' of ')}` : ''}, ${bijbestellen}. Wij zetten het klaar bij je bestelling.`,
     ] : []),
-    ...(uiterste ? ['', `Iets wijzigen? Dat kan tot en met ${uiterste}.`] : []),
+    ...(totWanneer ? ['', `Iets wijzigen? Dat kan ${totWanneer}.`] : []),
     '', `Tot dan! Het team van ${zaak.naam}`,
     ...(metContact ? ['', [zaak.adres, zaak.telefoon, zaak.email].filter(Boolean).join(' · ')] : []),
   ].join('\n');

@@ -12,7 +12,9 @@ export type Status = 'NIEUW' | 'BEVESTIGD' | 'KLAAR' | 'AFGEHAALD' | 'GEANNULEER
 export type Bestelling = {
   id: string; nummer: string; naam: string; telefoon: string | null; email: string | null; personen: number | null; allergieen: string | null; opmerking: string | null;
   origineel: string | null; herkomst: string; afhaalDag: string | null; afhaalTijd: string | null; status: Status; versie: number;
-  bevestigdOp: string | null; bevestigdVia: string | null; bevestigingVerouderd: boolean; mailFout: string | null; afgehaaldOp: string | null;
+  bevestigdOp: string | null; bevestigdVia: string | null; bevestigingVerouderd: boolean; mailFout: string | null;
+  keuzeGevraagdOp: string | null; keuzeGevraagdVia: string | null; // de klant kreeg de link om zelf een uur te kiezen
+  afgehaaldOp: string | null;
   aangemaaktDoor: string | null; gewijzigdDoor: string | null; createdAt: string; updatedAt: string;
   lijnen: Lijn[]; betalingen: Betaling[]; totaal: number; betaald: number; saldo: number; betaalstatus: 'OPEN' | 'VOORSCHOT' | 'BETAALD' | 'TE_VEEL' | 'TERUG';
   geschat: boolean; ticketZoeken: boolean; nietInKassa: boolean;
@@ -31,6 +33,9 @@ export type Ticket = {
 export type Extra = { id: string; productId: string | null; titel: string; perPersoon: boolean; groep: string; inMail: boolean; trefwoord: string | null };
 export type Instellingen = { naam: string; adres: string; plaats: string; telefoon: string; email: string; slotMinuten: number; maxPerSlot: number; wijzigDagen: number; extras: Extra[]; nieuw?: boolean };
 export type Bevestiging = { onderwerp: string; html: string; tekst: string; kort: string; whatsapp: string | null; sms: string | null; mailto: string | null };
+// keuze = er is nog geen uur: het bericht vraagt de klant om zelf te kiezen, uit deze dagen.
+export type BevestigStand = { problemen: string[]; bevestiging: Bevestiging | null; keuze: { vasteDag: boolean; van: string; tot: string } | null; mailAan: boolean };
+export type VerdeelRij = { id: string; nummer: string; naam: string; tijd: string | null; klantKiest: boolean };
 export type Keuken = {
   van: string; tot: string; bestellingen: number; personen: number;
   rijen: { naam: string; eenheid: string; groep: string; aantal: number; extra: number; geschat: boolean; bestellingen: number }[];
@@ -56,17 +61,17 @@ export const feest = {
   betaal: (id: string, b: BetalingInvoer) => roep<Bestelling>('POST', `/${q(id)}/betalingen`, b),
   wijzigBetaling: (id: string, bid: string, b: { inKassa?: boolean; verkoopId?: string | null; forceer?: boolean }) => roep<Bestelling>('PATCH', `/${q(id)}/betalingen/${q(bid)}`, b),
   wisBetaling: (id: string, bid: string) => roep<Bestelling>('DELETE', `/${q(id)}/betalingen/${q(bid)}`),
-  bevestiging: (id: string) => roep<{ problemen: string[]; bevestiging: Bevestiging | null; mailAan: boolean }>('GET', `/${q(id)}/bevestiging`),
+  bevestiging: (id: string) => roep<BevestigStand>('GET', `/${q(id)}/bevestiging`),
   mail: (id: string) => roep<Bestelling>('POST', `/${q(id)}/mail`),
   testMail: (id: string, naar: string) => roep<{ ok: true }>('POST', `/${q(id)}/testmail`, { naar }),
-  bevestigd: (id: string, via: string) => roep<Bestelling>('POST', `/${q(id)}/bevestigd`, { via }),
+  bevestigd: (id: string, via: string, vraag: boolean) => roep<Bestelling>('POST', `/${q(id)}/bevestigd`, { via, vraag }),
   instellingen: () => roep<Instellingen>('GET', '/instellingen'),
   zetInstellingen: (i: Instellingen) => roep<Instellingen>('PUT', '/instellingen', i),
   mailStatus: () => roep<{ geconfigureerd: boolean }>('GET', '/mailstatus'),
   artikels: (zoek = '') => roep<Artikel[]>('GET', `/artikels${zoek ? `?zoek=${q(zoek)}` : ''}`),
   dagen: (van: string, aantal: number) => roep<Dag[]>('GET', `/dagen?van=${van}&aantal=${aantal}`),
   zetDag: (datum: string, d: unknown) => roep<{ ok: true }>('PUT', `/dagen/${datum}`, d),
-  verdeel: (datum: string) => roep<{ id: string; nummer: string; naam: string; tijd: string | null }[]>('GET', `/dagen/${datum}/verdeel`),
+  verdeel: (datum: string) => roep<VerdeelRij[]>('GET', `/dagen/${datum}/verdeel`),
   verdeelToepassen: (datum: string, toewijzen: { id: string; tijd: string | null }[]) => roep<{ gedaan: number; niet: string[] }>('POST', `/dagen/${datum}/verdeel`, { toewijzen }),
   keuken: (van: string, tot: string) => roep<Keuken>('GET', `/keuken?van=${van}&tot=${tot}`),
   tickets: (bedrag: string) => roep<Ticket[]>('GET', `/tickets?bedrag=${q(bedrag)}`),

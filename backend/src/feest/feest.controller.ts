@@ -81,5 +81,5 @@ export class FeestController {
   @Post(':id/testmail')
   testMail(@Param('id') id: string, @Body() body: any) { return this.feest.testMail(id, body?.naar); }
   @Post(':id/bevestigd')
-  bevestigd(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.feest.bevestigdVia(id, body?.via, wie(req)); }
+  bevestigd(@Req() req: any, @Param('id') id: string, @Body() body: any) { return this.feest.bevestigdVia(id, body?.via, body?.vraag === true, wie(req)); }
 }

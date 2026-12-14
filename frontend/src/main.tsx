@@ -31,6 +31,7 @@ import { OverlegKnop } from './pages/overleg/OverlegKnop';
 import { PublicSite } from './site/PublicSite';
 import { WebshopPubliek } from './site/WebshopPubliek';
 import { Juridisch } from './site/Juridisch';
+import { AfhaalKeuze } from './site/AfhaalKeuze';
 import { BevestigAfsluiting } from './pages/BevestigAfsluiting';
 import { Login } from './pages/Login';
 import { getVerkoper, logout, zetVerkoper } from './auth';
@@ -122,6 +123,7 @@ function TestBanner() {
 // Interne personeelsapp (kassa, beheer, rapporten…) achter login, onder /kassa.
 function StaffApp() {
   const [verkoper, setVerkoperState] = useState(getVerkoper());
+  useEffect(() => { document.title = 'Kassa & Stockbeheer'; }, []);
 
   // Een ingelogde beheerder wordt na 15 minuten zonder activiteit automatisch
   // uitgelogd. Elke muis-/toets-/touch-actie zet de teller opnieuw op 15 min.
@@ -282,6 +284,8 @@ function App() {
         <Route path="/privacy" element={<Juridisch soort="privacy" />} />
         <Route path="/voorwaarden" element={<Juridisch soort="voorwaarden" />} />
         <Route path="/herroeping" element={<Juridisch soort="herroeping" />} />
+        {/* De klant kiest een vrij afhaalmoment voor een feestbestelling (persoonlijke link uit de mail) */}
+        <Route path="/afhalen/:code" element={<AfhaalKeuze />} />
         {/* Bevestigpagina op de telefoon van de beheerder (geheime link uit de pushmelding) */}
         <Route path="/bevestig-afsluiting/:token" element={<BevestigAfsluiting />} />
         {/* Interne personeelsapp achter login */}
