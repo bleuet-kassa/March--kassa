@@ -64,7 +64,6 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
   else betaalRegels.push(['Nog te betalen', 'niets, alles is betaald', true]);
   const bet = b.betaal;
   const gegevens: [string, string][] = bet ? [['Bedrag', euro(bet.bedrag)], ['Rekeningnummer', ibanTekst(bet.iban)], ['Op naam van', bet.houder], ['Mededeling', bet.mededeling]] : [];
-  const betaalTot = bet ? `Schrijf over ${bet.uiterste ? `ten laatste op ${dagLang(bet.uiterste)}` : 'ten laatste twee werkdagen voor je afhaling'}. Lukt dat niet, dan betaal je gewoon bij de afhaling.` : '';
   const gewicht = b.geschat ? 'We wegen de artikels per kilo bij het klaarmaken. Daardoor kan het bedrag nog licht wijzigen.' : '';
   const allergie = b.allergieen ? `Je gaf dit door over allergieën: ${b.allergieen}` : 'Heeft iemand een allergie? Laat het ons dan zeker weten.';
   const bereik = [zaak.telefoon ? `bel ${zaak.telefoon}` : ''].filter(Boolean);
@@ -103,7 +102,6 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
       ...gegevens.map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#4b5563;vertical-align:top">${esc(k)}</td><td style="padding:3px 0;font-weight:bold">${esc(v)}</td></tr>`),
       `</table>`,
       `<table cellpadding="0" cellspacing="0" style="margin-top:10px"><tr><td width="${bet.maat}" style="padding-right:12px"><img src="${esc(bet.qr)}" width="${bet.maat}" height="${bet.maat}" alt="QR-code om te betalen" style="display:block"></td><td style="font-size:14px;color:#4b5563;vertical-align:middle">Scan deze code met de app van je bank. Dan is alles al ingevuld.</td></tr></table>`,
-      `<p style="margin:10px 0 0;font-size:14px">${esc(betaalTot)}</p>`,
       `</div>`,
     ] : []),
     gewicht ? `<p style="font-size:13px;color:#4b5563">${esc(gewicht)}</p>` : '',
@@ -135,7 +133,7 @@ export function maakBevestiging(b: BevestigGegevens, zaak: Zaak): Bevestiging {
     'Breng je ordernummer mee.', '',
     ...b.lijnen.map((l) => `- ${aantalTekst(l)}${l.eenheid === 'KG' ? '' : ' x'} ${l.naam}: ${euro(l.totaal)}`),
     ...betaalRegels.map(([k, v]) => `${k}: ${v}`),
-    ...(bet ? ['', 'Betalen met een overschrijving:', ...gegevens.map(([k, v]) => `${k}: ${v}`), betaalTot] : []),
+    ...(bet ? ['', 'Betalen met een overschrijving:', ...gegevens.map(([k, v]) => `${k}: ${v}`)] : []),
     ...(gewicht ? ['', gewicht] : []),
     '', allergie,
     ...(toonVoorstellen ? [
