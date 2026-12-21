@@ -50,6 +50,8 @@ export class FeestController {
   @Get('export.xlsx')
   async excel(@Res() res: Response) {
     const buf = await this.feest.excel();
+    // Altijd vers: een nieuwe of gewijzigde bestelling staat er bij de volgende download meteen in.
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="feestbestellingen.xlsx"');
     res.send(buf);

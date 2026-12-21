@@ -987,10 +987,13 @@ export class FeestService {
   }
 
   // --- Excel -------------------------------------------------------------------------------------------
+  // Telkens opnieuw opgebouwd uit de bestellingen van dat moment. Eerste tabblad: hoeveel er van elk
+  // artikel klaar moet staan per afhaaldag. Tweede tabblad: de bestellingen zelf.
   async excel(): Promise<Buffer> {
     const alle = await this.lijst();
     const wb = new ExcelJS.Workbook();
     wb.creator = 'Marché kassa';
+    await this.totalenPerDag(wb, alle.filter((b) => b.status !== 'GEANNULEERD'));
     const ws = wb.addWorksheet('Bestellingen', { views: [{ state: 'frozen', ySplit: 1 }] });
     ws.columns = [
       { header: 'Nummer', key: 'nummer', width: 9 }, { header: 'Naam', key: 'naam', width: 24 }, { header: 'Telefoon', key: 'telefoon', width: 16 }, { header: 'E-mail', key: 'email', width: 28 },
@@ -1011,5 +1014,60 @@ export class FeestService {
     for (const k of ['totaal', 'betaald', 'saldo']) ws.getColumn(k).numFmt = '€ #,##0.00';
     ws.autoFilter = { from: 'A1', to: 'P1' };
     return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+
+  // Per artikel (zelfde naam en eenheid, zoals in de keuken) het aantal per afhaaldag en in totaal,
+  // met bovenaan het aantal bestellingen en personen per dag. Zonder geannuleerde bestellingen.
+  private async totalenPerDag(wb: ExcelJS.Workbook, best: Awaited<ReturnType<FeestService['lijst']>>) {
+    const ids = [...new Set(best.flatMap((b) => b.lijnen.map((l) => l.productId)).filter((x): x is string => !!x))];
+    const groep = new Map((await this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, categorie: { select: { naam: true } }, afdeling: { select: { naam: true } } } })).map((p) => [p.id, p.categorie?.naam ?? p.afdeling?.naam ?? 'Andere']));
+    // Een kolom per afhaaldag met bestellingen, in volgorde; wat nog geen dag heeft, komt achteraan.
+    const dagVan = (b: { afhaalDag: string | null }) => b.afhaalDag || null;
+    const dagen: (string | null)[] = [...new Set(best.map(dagVan).filter((d): d is string => !!d))].sort();
+    if (best.some((b) => !dagVan(b))) dagen.push(null);
+    const kolom = new Map(dagen.map((d, i) => [d, i]));
+    const nul = () => dagen.map(() => 0);
+    const som = (xs: number[]) => Math.round(xs.reduce((s, x) => s + x, 0) * 1000) / 1000;
+    const bestellingen = nul(), personen = nul();
+    const artikels = new Map<string, { groep: string; naam: string; eenheid: string; per: number[] }>();
+    for (const b of best) {
+      const i = kolom.get(dagVan(b)) as number;
+      bestellingen[i] += 1;
+      personen[i] += b.personen ?? 0;
+      for (const l of b.lijnen) {
+        const k = `${l.naam}|${l.eenheid}`;
+        const g = (l.productId && groep.get(l.productId)) || 'Andere';
+        const a = artikels.get(k) ?? { groep: g, naam: l.naam, eenheid: l.eenheid, per: nul() };
+        if (a.groep === 'Andere') a.groep = g; // eerst met de hand getypt, later als artikel gekozen
+        a.per[i] = Math.round((a.per[i] + l.aantal) * 1000) / 1000;
+        artikels.set(k, a);
+      }
+    }
+
+    const ws = wb.addWorksheet('Totalen per dag', {
+      views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
+      // Afgedrukt: liggend, zo breed als het blad, de kop en de dagtotalen op elke bladzijde.
+      pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:3' },
+    });
+    ws.columns = [{ width: 18 }, { width: 40 }, { width: 8 }, ...dagen.map(() => ({ width: 11 })), { width: 10 }];
+    const kop = (d: string | null) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('nl-BE', { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: '2-digit' }) : 'nog geen dag');
+    const leeg = (x: number) => (x ? x : null); // een lege cel leest makkelijker dan een 0
+    const kopRij = ws.addRow(['Groep', 'Artikel', 'Eenheid', ...dagen.map(kop), 'Totaal']);
+    const rij2 = ws.addRow([null, 'Aantal bestellingen', null, ...bestellingen.map(leeg), som(bestellingen)]);
+    const rij3 = ws.addRow([null, 'Aantal personen', null, ...personen.map(leeg), leeg(som(personen))]);
+    const volgorde = [...artikels.values()].sort((a, b) => a.groep.localeCompare(b.groep, 'nl') || a.naam.localeCompare(b.naam, 'nl') || a.eenheid.localeCompare(b.eenheid));
+    for (const a of volgorde) ws.addRow([a.groep, a.naam, a.eenheid === 'KG' ? 'kg' : 'stuks', ...a.per.map(leeg), som(a.per)]);
+    if (!volgorde.length) ws.addRow([null, 'Nog geen bestellingen.']);
+    const nu = new Date();
+    ws.addRow([]);
+    ws.addRow([null, `Stand van ${nu.toLocaleDateString('nl-BE', { timeZone: 'Europe/Brussels' })} om ${nu.toLocaleTimeString('nl-BE', { timeZone: 'Europe/Brussels', hour: '2-digit', minute: '2-digit' })}, zonder geannuleerde bestellingen.`]).font = { italic: true, color: { argb: 'FF666666' } };
+
+    const grijs: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE7E6E6' } };
+    const licht: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F3F3' } };
+    ws.getColumn(dagen.length + 4).font = { bold: true };
+    kopRij.font = { bold: true };
+    kopRij.eachCell({ includeEmpty: true }, (c) => { c.fill = grijs; });
+    for (const r of [rij2, rij3]) { r.font = { bold: true }; r.eachCell({ includeEmpty: true }, (c) => { c.fill = licht; }); }
+    rij3.eachCell({ includeEmpty: true }, (c) => { c.border = { bottom: { style: 'thin' } }; });
   }
 }
