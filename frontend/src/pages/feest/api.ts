@@ -21,6 +21,7 @@ export type Bestelling = {
   geschat: boolean; ticketZoeken: boolean; nietInKassa: boolean;
   mcRuimte: number; // euro die er nog met maaltijdcheques betaald kan worden (enkel voeding)
   logboek?: { moment: string; door: string | null; tekst: string }[];
+  inhoud?: Record<string, string[]>; // per feestartikel (productId): wat er in de verpakking zit, voor de bon
 };
 export type Artikel = { id: string; naam: string; prijs: number; eenheid: string; foto: string | null; feest: boolean; categorie: string };
 export type Dag = {

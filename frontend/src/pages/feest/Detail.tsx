@@ -280,11 +280,16 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
   );
 }
 
-// Bon om bij de bestelling te leggen (ook aan de doos).
+// Bon om bij de bestelling te leggen (ook aan de doos). Onder een feestartikel staat wat er in de
+// verpakking zit: de omschrijving van het artikel (Beheer), zonder de prijsregels.
+const kopje = (r: string) => /[A-Za-zÀ-ÖØ-öø-ÿ]{3}/.test(r) && r === r.toUpperCase() && r !== r.toLowerCase();
+const inhoudHtml = (regels: string[] | undefined) => (regels?.length
+  ? `<div class="i">${regels.map((r) => (r ? `<div>${kopje(r) ? `<b>${esc(r)}</b>` : esc(r)}</div>` : '<div class="t"></div>')).join('')}</div>`
+  : '');
 export function bon(b: Bestelling): string {
   return `<div style="font-size:54px;font-weight:bold">${esc(b.nummer)}</div><h1>${esc(b.naam)}</h1>
     <p style="font-size:17px"><b>${b.afhaalDag ? esc(dagLang(b.afhaalDag)) : 'geen dag'}${b.afhaalTijd ? ` om ${esc(b.afhaalTijd)}` : ''}</b>${b.personen ? ` · ${b.personen} personen` : ''}${b.telefoon ? ` · ${esc(b.telefoon)}` : ''}</p>
     ${b.allergieen ? `<p class="w" style="font-size:16px">Allergieën: ${esc(b.allergieen)}</p>` : ''}${b.opmerking ? `<p>Opmerking: ${esc(b.opmerking)}</p>` : ''}
-    <table>${b.lijnen.map((l) => `<tr><td class="n">${esc(aantalTekst(l))}</td><td style="font-size:15px">${esc(l.naam)}${l.isExtra ? ' <b>(extra)</b>' : ''}</td><td class="r">${euro(l.totaal)}</td></tr>`).join('')}</table>
+    <table>${b.lijnen.map((l) => `<tr><td class="n">${esc(aantalTekst(l))}</td><td style="font-size:15px">${esc(l.naam)}${l.isExtra ? ' <b>(extra)</b>' : ''}${inhoudHtml(l.productId ? b.inhoud?.[l.productId] : undefined)}</td><td class="r">${euro(l.totaal)}</td></tr>`).join('')}</table>
     <p style="font-size:17px">Totaal ${euro(b.totaal)} · betaald ${euro(b.betaald)} · <b>${b.saldo > 0 ? `NOG TE BETALEN ${euro(b.saldo)}` : 'BETAALD'}</b>${wachtOpGeld(b) ? '<br>Overschrijving gevraagd: kijk eerst op de rekening.' : ''}</p>`;
 }

@@ -105,6 +105,23 @@ export function mailAdresVoorLink(email: string): string {
   return i < 0 ? email : `${email.slice(0, i)}@${domainToASCII(email.slice(i + 1)) || email.slice(i + 1)}`;
 }
 
+// --- Wat er in de verpakking zit (op de bon) ---------------------------------------------------
+// De omschrijving van het artikel (dezelfde als in de webshop), zonder de regels over de prijs.
+// Heeft ze kopjes in hoofdletters (KOUD · FROID, DESSERT), dan begint ze bij het eerste kopje: de
+// inleiding ervoor is reclame voor de webshop. Meerdere lege regels worden er één.
+const PRIJSREGEL = [/^(stuk)?prijs\b/i, /^€\s*\d/, /^\d+([.,]\d+)?\s*(€|eur|euro)?\s*(per|\/)\s/i];
+export const isKopje = (r: string) => /[A-Za-zÀ-ÖØ-öø-ÿ]{3}/.test(r) && r === r.toUpperCase() && r !== r.toLowerCase();
+export function bonInhoud(tekst: string | null | undefined): string[] {
+  let regels = String(tekst ?? '').replace(/\r/g, '').split('\n').map((r) => r.replace(/\s+/g, ' ').trim())
+    .filter((r) => !PRIJSREGEL.some((p) => p.test(r)));
+  const kop = regels.findIndex(isKopje);
+  if (kop > 0) regels = regels.slice(kop);
+  const uit: string[] = [];
+  for (const r of regels) if (r || uit[uit.length - 1]) uit.push(r.slice(0, 300));
+  while (uit.length && !uit[uit.length - 1]) uit.pop();
+  return uit.slice(0, 40);
+}
+
 // --- Wat bevestigd werd ---------------------------------------------------------------------
 // Wijzigt hiervan iets na de bevestiging, dan moet de klant een nieuwe krijgen. Een betaling
 // hoort er niet bij: die weet de klant zelf.

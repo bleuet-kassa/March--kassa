@@ -13,7 +13,7 @@ import { maakBevestiging, type FeestExtra, type Voorstel } from './bevestiging';
 import { epcTekst, laatsteBetaaldag, leesIban, qrAfbeelding, type Betaalverzoek } from './betaalverzoek';
 import { btwCent, nogTeBoeken, perTarief, verdeelOverBtw, type KassaLijn } from './innen';
 import {
-  CASH_LIMIET, cent, dagLang, EMAIL, euro, getal, GROEPEN, HERKOMSTEN, inhoudVan, isDatum, KASSA_WIJZEN, lijnCent, plusDagen, plusMinuten, saldoVan, slotTijden,
+  bonInhoud, CASH_LIMIET, cent, dagLang, EMAIL, euro, getal, GROEPEN, HERKOMSTEN, inhoudVan, isDatum, KASSA_WIJZEN, lijnCent, plusDagen, plusMinuten, saldoVan, slotTijden,
   STATUSSEN, TERUG_WIJZEN, TIJD, uurNu, vandaag, verdeel, VIA, weekdagVan, WIJZEN,
 } from './regels';
 
@@ -354,9 +354,17 @@ export class FeestService {
 
   async een(id: string) {
     const b = await this.vol(id);
-    const [tickets, logboek] = await Promise.all([this.ticketsVan(b.betalingen.map((p) => p.verkoopId)), this.prisma.feestlog.findMany({ where: { bestellingId: b.id }, orderBy: { moment: 'desc' }, take: 100 })]);
+    const ids = [...new Set(b.lijnen.map((l) => l.productId).filter((x): x is string => !!x))];
+    const [tickets, logboek, artikels] = await Promise.all([
+      this.ticketsVan(b.betalingen.map((p) => p.verkoopId)),
+      this.prisma.feestlog.findMany({ where: { bestellingId: b.id }, orderBy: { moment: 'desc' }, take: 100 }),
+      // Wat er in de verpakking zit, voor de bon: enkel bij de feestartikels (een fles wijn erbij spreekt voor zich).
+      ids.length ? this.prisma.product.findMany({ where: { id: { in: ids }, afdeling: { naam: AFDELING } }, select: { id: true, omschrijving: true } }) : Promise.resolve([] as { id: string; omschrijving: string | null }[]),
+    ]);
     const buiten = this.naarBuiten(b, tickets);
-    return { ...buiten, mcRuimte: ((await this.mcRuimte([buiten])).get(b.id) ?? 0) / 100, logboek: logboek.map((l) => ({ moment: l.moment, door: l.door, tekst: l.tekst })) };
+    const inhoud: Record<string, string[]> = {};
+    for (const a of artikels) { const regels = bonInhoud(a.omschrijving); if (regels.length) inhoud[a.id] = regels; }
+    return { ...buiten, mcRuimte: ((await this.mcRuimte([buiten])).get(b.id) ?? 0) / 100, logboek: logboek.map((l) => ({ moment: l.moment, door: l.door, tekst: l.tekst })), inhoud };
   }
 
   private leesInvoer(input: any) {
