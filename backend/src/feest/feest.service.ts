@@ -12,6 +12,7 @@ import { mcReden } from '../common/maaltijdcheque';
 import { maakBevestiging, type FeestExtra, type Voorstel } from './bevestiging';
 import { epcTekst, laatsteBetaaldag, leesIban, qrAfbeelding, type Betaalverzoek } from './betaalverzoek';
 import { btwCent, nogTeBoeken, perTarief, verdeelOverBtw, type KassaLijn } from './innen';
+import { naamSleutel, STANDAARD_ALGEMEEN, STANDAARD_DANKWOORD, STANDAARD_TIPS, vakTekst } from './klantenblad';
 import {
   bonInhoud, CASH_LIMIET, cent, dagLang, EMAIL, euro, getal, GROEPEN, HERKOMSTEN, inhoudVan, isDatum, KASSA_WIJZEN, lijnCent, plusDagen, plusMinuten, saldoVan, slotTijden,
   STATUSSEN, TERUG_WIJZEN, TIJD, uurNu, vandaag, verdeel, VIA, weekdagVan, WIJZEN,
@@ -35,6 +36,8 @@ type Instellingen = {
 export type Dag = { iso: string; open: boolean; van: string | null; tot: string | null; slotMinuten: number; maxPerSlot: number; aangepast: boolean };
 
 const SLEUTEL = 'feest.instellingen';
+const SLEUTEL_BLAD = 'feest.klantenblad';
+type Klantenblad = { dankwoord: string; algemeen: string; tips: Record<string, string>; op: string; door: string | null };
 const AFDELING = 'Feestmenu';
 const TICKETS_DAGEN = 75; // zover terug zoeken we kassatickets van feestmenu's
 const SLOT_OPTIES = [10, 15, 20, 30, 60];
@@ -130,6 +133,58 @@ export class FeestService {
   }
 
   mailStatus() { return { geconfigureerd: this.mail.geconfigureerd() }; }
+
+  // --- Klantenblad ---------------------------------------------------------------------------
+  // Per bestelling een blad voor de klant: tips om thuis op te warmen en te dresseren, en een
+  // dankjewel. Op het blad komt enkel wat een beheerder bewaard heeft (tips); het scherm toont voor
+  // de andere feestartikels een voorstel (klantenblad.ts), dat de chef eerst nakijkt.
+  private async bladRij(): Promise<Klantenblad | null> {
+    const rij = await this.prisma.instelling.findUnique({ where: { sleutel: SLEUTEL_BLAD } });
+    return rij ? JSON.parse(rij.waarde) as Klantenblad : null;
+  }
+
+  async klantenblad() {
+    const [blad, artikels] = await Promise.all([
+      this.bladRij(),
+      this.prisma.product.findMany({ where: { afdeling: { naam: AFDELING } }, select: { id: true, naam: true, actief: true, categorie: { select: { naam: true } } }, orderBy: { naam: 'asc' } }),
+    ]);
+    const tips = blad?.tips ?? {};
+    return {
+      bewaard: !!blad, op: blad?.op ?? null, door: blad?.door ?? null,
+      dankwoord: blad?.dankwoord ?? STANDAARD_DANKWOORD, algemeen: blad?.algemeen ?? STANDAARD_ALGEMEEN,
+      tips, // wat bewaard is: enkel dat komt op het blad
+      artikels: artikels.map((a) => {
+        const eigen = Object.prototype.hasOwnProperty.call(tips, a.id);
+        return { id: a.id, naam: a.naam, actief: a.actief, categorie: a.categorie?.naam ?? 'Andere', tip: eigen ? tips[a.id] : STANDAARD_TIPS.get(naamSleutel(a.naam)) ?? '', voorstel: !eigen };
+      }),
+    };
+  }
+
+  async zetKlantenblad(input: any, door: Wie) {
+    const lap = (w: unknown, naam: string, max: number) => {
+      const s = vakTekst(w);
+      if (s.length > max) throw new BadRequestException(`${naam} is te lang (hoogstens ${max} tekens).`);
+      return s;
+    };
+    const dankwoord = lap(input?.dankwoord, 'Het dankwoord', 2500);
+    const algemeen = lap(input?.algemeen, 'De algemene tips', 2500);
+    const ruw = input?.tips;
+    if (!ruw || typeof ruw !== 'object' || Array.isArray(ruw) || Object.keys(ruw).length > 1000) throw new BadRequestException('De lijst met tips klopt niet.');
+    // Enkel feestartikels die bestaan; een tip voor iets anders valt weg.
+    const ids = Object.keys(ruw).filter((id) => typeof id === 'string' && id.length <= 60);
+    const echt = new Set((await this.prisma.product.findMany({ where: { id: { in: ids }, afdeling: { naam: AFDELING } }, select: { id: true } })).map((p) => p.id));
+    const tips: Record<string, string> = {};
+    for (const id of ids) if (echt.has(id)) tips[id] = lap(ruw[id], 'Een tip', 4000);
+    // Intussen door iemand anders bewaard (op = wanneer het scherm de teksten laadde)? Eerst vragen.
+    const nu = await this.bladRij();
+    if (input?.forceer !== true && (nu?.op ?? null) !== (typeof input?.op === 'string' ? input.op : null)) {
+      throw melding('KLANTENBLAD_GEWIJZIGD', `${nu?.door ?? 'Iemand anders'} bewaarde het klantenblad intussen. Toch jouw versie bewaren? Wat ${nu?.door ?? 'die persoon'} veranderde, gaat dan verloren.`, true);
+    }
+    const nieuw: Klantenblad = { dankwoord, algemeen, tips, op: new Date().toISOString(), door: door.naam };
+    const waarde = JSON.stringify(nieuw);
+    await this.prisma.instelling.upsert({ where: { sleutel: SLEUTEL_BLAD }, create: { sleutel: SLEUTEL_BLAD, waarde }, update: { waarde } });
+    return this.klantenblad();
+  }
 
   // --- Artikels om te kiezen ----------------------------------------------------------------
   async artikels(zoek?: string) {

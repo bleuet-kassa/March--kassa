@@ -24,6 +24,13 @@ export class FeestController {
   zetInstellingen(@Body() body: any) { return this.feest.zetInstellingen(body); }
   @Get('mailstatus')
   mailStatus() { return this.feest.mailStatus(); }
+  // Klantenblad: tips om thuis op te warmen en te dresseren, en een dankjewel. Iedereen drukt af,
+  // enkel een beheerder past de teksten aan.
+  @Get('klantenblad')
+  klantenblad() { return this.feest.klantenblad(); }
+  @Rollen('BEHEER', 'BEHEERDER')
+  @Put('klantenblad')
+  zetKlantenblad(@Req() req: any, @Body() body: any) { return this.feest.zetKlantenblad(body, wie(req)); }
   @Get('artikels')
   artikels(@Query('zoek') zoek?: string) { return this.feest.artikels(zoek); }
 

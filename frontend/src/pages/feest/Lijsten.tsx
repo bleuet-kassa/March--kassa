@@ -5,6 +5,7 @@ import { feest, type Bestelling, type Keuken as KeukenData, type Ticket } from '
 import {
   aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inhoudHtml, inp, kaart, lab, momentTekst, rij, stil, useActie, vandaag,
 } from './basis';
+import { drukKlantenbladen, useKlantenblad } from './Klantenblad';
 
 const dagenMet = (alle: Bestelling[]) => [...new Set(alle.filter((b) => b.status !== 'GEANNULEERD' && b.afhaalDag).map((b) => b.afhaalDag as string))].sort();
 
@@ -17,10 +18,13 @@ export function Afhalen({ alle, vervang, open, herlaad }: { alle: Bestelling[]; 
   const [betaal, setBetaal] = useState<string | null>(null); // van deze bestelling wordt het saldo geïnd
   const [ticket, setTicket] = useState<{ t: KassaTicketData; b: Bestelling } | null>(null);
   const actie = useActie();
+  const kb = useKlantenblad();
   // Op een tablet die de hele dag openstaat: zelf bijwerken.
   useEffect(() => { const t = setInterval(() => { void herlaad(); }, 60_000); return () => clearInterval(t); }, [herlaad]);
 
   const van = alle.filter((b) => b.afhaalDag === dag && b.status !== 'GEANNULEERD');
+  // Klantenbladen van de dag: wie nog moet komen, in de volgorde van afhalen.
+  const bladen = van.filter((b) => b.status !== 'AFGEHAALD').sort((a, b) => (a.afhaalTijd ?? '99').localeCompare(b.afhaalTijd ?? '99') || a.nummer.localeCompare(b.nummer, 'nl', { numeric: true }));
   const z = zoek.trim().toLowerCase();
   const lijst = van.filter((b) => (z ? b.naam.toLowerCase().includes(z) || b.nummer.toLowerCase().includes(z) || (/^\d+$/.test(z) && Number(b.nummer.slice(2)) === Number(z)) : toonWeg || b.status !== 'AFGEHAALD'))
     .sort((a, b) => (a.afhaalTijd ?? '99').localeCompare(b.afhaalTijd ?? '99') || a.nummer.localeCompare(b.nummer, 'nl', { numeric: true }));
@@ -37,6 +41,7 @@ export function Afhalen({ alle, vervang, open, herlaad }: { alle: Bestelling[]; 
         <input value={zoek} onChange={(e) => setZoek(e.target.value)} placeholder="Nummer of naam van de klant" aria-label="Zoeken" style={{ ...inp, flex: '1 1 220px', width: 'auto', fontSize: 18 }} />
         <span>{dagLang(dag)}: <b>{weg}</b> van <b>{van.length}</b> afgehaald</span>
         {weg > 0 && <button type="button" onClick={() => setToonWeg(!toonWeg)} style={chip(toonWeg)}>Toon afgehaalde</button>}
+        {bladen.length > 0 && <button type="button" onClick={() => actie.doe(() => drukKlantenbladen(bladen, kb))} style={btnGrijs}>Klantenbladen afdrukken ({bladen.length})</button>}
       </div>
       <ActieMelding actie={actie} />
       {uren.map((u) => (

@@ -5,6 +5,7 @@ import { feest, type Artikel, type Bestelling, type Betaling, type BevestigStand
 import {
   aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inhoudHtml, inp, kaart, klantKiest, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, wachtOpGeld, WIJZEN,
 } from './basis';
+import { drukKlantenbladen, useKlantenblad } from './Klantenblad';
 
 // Eén bestelling: gegevens, betalingen met saldo, extra's bijverkopen, bevestigen en afhalen.
 export function Detail({ id, veranderd, wijzigen, terug, extras }: { id: string; veranderd: (b: Bestelling) => void; wijzigen: (b: Bestelling) => void; terug: () => void; extras: Extra[] }) {
@@ -12,6 +13,7 @@ export function Detail({ id, veranderd, wijzigen, terug, extras }: { id: string;
   const [fout, setFout] = useState('');
   const [ticket, setTicket] = useState<{ t: KassaTicketData; nieuw: boolean } | null>(null);
   const actie = useActie();
+  const kb = useKlantenblad();
   const neem = useCallback((x: Bestelling) => { setB(x); veranderd(x); }, [veranderd]);
   useEffect(() => {
     let weg = false;
@@ -31,6 +33,7 @@ export function Detail({ id, veranderd, wijzigen, terug, extras }: { id: string;
         <button type="button" onClick={terug} style={btnGrijs}>← Terug</button>
         <div style={rij}>
           <button type="button" onClick={() => actie.doe(async () => { drukAf(`Bon ${b.nummer}`, bon(b)); })} style={btnGrijs}>Bon afdrukken</button>
+          <button type="button" onClick={() => actie.doe(() => drukKlantenbladen([b], kb))} style={btnGrijs}>Klantenblad</button>
           {b.status !== 'GEANNULEERD' && <button type="button" onClick={() => wijzigen(b)} style={btnBlauw}>Wijzigen</button>}
         </div>
       </div>

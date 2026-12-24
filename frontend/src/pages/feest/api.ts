@@ -43,6 +43,10 @@ export type Keuken = {
   rijen: { naam: string; eenheid: string; groep: string; aantal: number; extra: number; geschat: boolean; bestellingen: number; inhoud?: string[] }[];
   aandacht: { id: string; nummer: string; naam: string; dag: string | null; tijd: string | null; allergieen: string | null; opmerking: string | null }[];
 };
+// Klantenblad: tips (per feestartikel) en dankwoord. tips = wat bewaard is en op het blad komt;
+// artikels = alle feestartikels voor het scherm, met een voorstel waar nog niets bewaard is.
+export type KlantenbladArtikel = { id: string; naam: string; actief: boolean; categorie: string; tip: string; voorstel: boolean };
+export type Klantenblad = { bewaard: boolean; op: string | null; door: string | null; dankwoord: string; algemeen: string; tips: Record<string, string>; artikels: KlantenbladArtikel[] };
 export type BetalingInvoer = { bedrag: number | string; datum?: string; wijze?: string | null; inKassa?: boolean; verkoopId?: string | null; notitie?: string; sleutel?: string; forceer?: boolean };
 
 export type InnenInvoer = { bedrag?: number; saldo?: number; betalingId?: string; betalingen: { betaalwijze: string; bedrag: number }[]; sleutel: string; meegeven?: boolean; forceer?: boolean };
@@ -71,6 +75,8 @@ export const feest = {
   instellingen: () => roep<Instellingen>('GET', '/instellingen'),
   zetInstellingen: (i: Instellingen) => roep<Instellingen>('PUT', '/instellingen', i),
   mailStatus: () => roep<{ geconfigureerd: boolean }>('GET', '/mailstatus'),
+  klantenblad: () => roep<Klantenblad>('GET', '/klantenblad'),
+  zetKlantenblad: (k: { dankwoord: string; algemeen: string; tips: Record<string, string>; op: string | null; forceer?: boolean }) => roep<Klantenblad>('PUT', '/klantenblad', k),
   artikels: (zoek = '') => roep<Artikel[]>('GET', `/artikels${zoek ? `?zoek=${q(zoek)}` : ''}`),
   dagen: (van: string, aantal: number) => roep<Dag[]>('GET', `/dagen?van=${van}&aantal=${aantal}`),
   zetDag: (datum: string, d: unknown) => roep<{ ok: true }>('PUT', `/dagen/${datum}`, d),

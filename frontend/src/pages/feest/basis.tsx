@@ -215,17 +215,19 @@ export function inhoudKort(regels: string[] | undefined): string {
 
 // Tekst veilig in een CSS-string (de voettekst van de afdruk).
 const cssTekst = (s: string) => `"${s.replace(/[\\"]/g, '\\$&').replace(/[\n\r<>]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
-export function drukAf(titel: string, inhoud: string) {
+// voet: false = geen titel en bladnummer onderaan (een blad voor de klant). css: extra opmaak.
+export function drukAf(titel: string, inhoud: string, o: { voet?: boolean; css?: string } = {}) {
   const w = window.open('', '_blank');
   if (!w) throw new Error('De browser hield het afdrukvenster tegen. Sta pop-ups toe voor deze site.');
   // Elk blad houdt een rand, ook blad 2 van een lange lijst, met onderaan de titel en het bladnummer.
   // De lege kop- en voettekst houden de datum en het webadres van de browser van het papier.
+  const voet = o.voet === false ? '""' : `${cssTekst(titel)} " · blad " counter(page) " van " counter(pages)`;
   w.document.write(`<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>${esc(titel)}</title><style>
     body{font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;margin:2mm}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:16px 0 6px;break-after:avoid}
     table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid #bbb;vertical-align:top}tr{page-break-inside:avoid}
     .n{font-size:17px;font-weight:bold;white-space:nowrap}.r{text-align:right;white-space:nowrap}.w{color:#a00;font-weight:bold}
-    @page{margin:12mm;@top-left{content:""}@bottom-right{content:${cssTekst(titel)} " · blad " counter(page) " van " counter(pages);font-family:Arial,Helvetica,sans-serif;font-size:9px;color:#555}}
-    .i{font-size:12px;line-height:1.35;margin:4px 0 2px;color:#222}.i .t{height:6px}.ik{font-size:12px;line-height:1.35;margin:1px 0 5px 12px;color:#222}</style></head><body>${inhoud}</body></html>`);
+    @page{margin:12mm;@top-left{content:""}@bottom-right{content:${voet};font-family:Arial,Helvetica,sans-serif;font-size:9px;color:#555}}
+    .i{font-size:12px;line-height:1.35;margin:4px 0 2px;color:#222}.i .t{height:6px}.ik{font-size:12px;line-height:1.35;margin:1px 0 5px 12px;color:#222}${o.css ?? ''}</style></head><body>${inhoud}</body></html>`);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 300);

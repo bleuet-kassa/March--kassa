@@ -9,11 +9,12 @@ import { Formulier } from './Formulier';
 import { Detail } from './Detail';
 import { Afhalen, Keuken, Tickets } from './Lijsten';
 import { Instellen } from './Instellen';
+import { KlantenbladInstellen } from './Klantenblad';
 
 // Feestbestellingen: de bestellingen van feestmenu's, met ordernummer, tijdslot, voorschot en
 // saldo, en een bevestiging voor de klant. Het scherm en de geopende bestelling staan in de
 // webadresbalk, zodat de terugknop van de telefoon werkt.
-const TABS: [string, string][] = [['overzicht', 'Overzicht'], ['nieuw', 'Nieuwe bestelling'], ['afhalen', 'Afhalen'], ['keuken', 'Keuken'], ['tickets', 'Tickets nakijken'], ['instellingen', 'Instellingen']];
+const TABS: [string, string][] = [['overzicht', 'Overzicht'], ['nieuw', 'Nieuwe bestelling'], ['afhalen', 'Afhalen'], ['keuken', 'Keuken'], ['tickets', 'Tickets nakijken'], ['klantenblad', 'Klantenblad'], ['instellingen', 'Instellingen']];
 
 export function Feestbestellingen() {
   const [params, setParams] = useSearchParams();
@@ -78,6 +79,8 @@ export function Feestbestellingen() {
           {net && <div role="status" style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: 10, padding: 14, marginBottom: 12 }}>Bewaard. Schrijf dit nummer op het papier van {net.naam}:<div style={{ fontSize: 40, fontWeight: 800, color: BLAUW, lineHeight: 1.2 }}>{net.nummer}</div></div>}
           <Tickets maakVan={(t) => { setTicket(t); setNet(null); ga('nieuw'); }} />
         </>
+      ) : tab === 'klantenblad' ? (
+        <KlantenbladInstellen isAdmin={isAdmin} alle={alle ?? []} />
       ) : tab === 'instellingen' ? (
         <Instellen isAdmin={isAdmin} mailGewijzigd={laadMail} bewaard={(i) => { setExtras(i.extras); setAdresOntbreekt(!i.adres || !i.telefoon); setRekening(!!i.iban); }} />
       ) : !alle ? (!fout && <p>Laden…</p>)
