@@ -21,7 +21,10 @@ const teBevestigen = (b: Bestelling) => !['GEANNULEERD', 'AFGEHAALD'].includes(b
 // verpakking zit (inhoud per productId, van de server).
 export function lijstHtml(groepen: [string, Bestelling[]][], aantal: number, inhoud: Record<string, string[]>, moment = new Date()): string {
   const lijnen = (b: Bestelling) => b.lijnen.map((l) => `<div>${esc(`${aantalTekst(l)} ${l.naam}`)}${l.isExtra ? ' <b>(extra)</b>' : ''}${inhoudKort(l.productId ? inhoud[l.productId] : undefined)}</div>`).join('');
-  const deel = groepen.map(([d, bs]) => `<h2>${d ? esc(dagLang(d)) : 'Zonder afhaaldag'} (${bs.length})</h2><table><tr><th>Uur</th><th>Nr.</th><th style="width:24%">Klant</th><th>Bestelling</th><th class="r">Saldo</th></tr>${bs.map((b) => `<tr><td class="n">${esc(b.afhaalTijd ?? '')}</td><td class="n">${esc(b.nummer)}</td><td><b>${esc(b.naam)}</b><br><span style="white-space:nowrap">${esc(b.telefoon ?? '')}</span>${b.personen ? `<br>${b.personen} pers.` : ''}</td><td>${lijnen(b)}${b.allergieen ? `<div class="w">Allergieën: ${esc(b.allergieen)}</div>` : ''}${b.opmerking ? `<div><i>${esc(b.opmerking)}</i></div>` : ''}</td><td class="r">${b.saldo > 0 ? `<b>${euro(b.saldo)}</b>` : 'betaald'}</td></tr>`).join('')}</table>`).join('');
+  // De kolomtitels staan in <thead>: loopt een grote bestelling over naar het volgende blad, dan staan ze
+  // daar opnieuw. Een gewoon telefoonnummer breekt niet af; een lange tekst in dat vak wel.
+  const tel = (t: string | null) => (t && t.length <= 16 ? `<span style="white-space:nowrap">${esc(t)}</span>` : esc(t ?? ''));
+  const deel = groepen.map(([d, bs]) => `<h2>${d ? esc(dagLang(d)) : 'Zonder afhaaldag'} (${bs.length})</h2><table><thead><tr><th>Uur</th><th>Nr.</th><th style="width:24%">Klant</th><th>Bestelling</th><th class="r">Saldo</th></tr></thead><tbody>${bs.map((b) => `<tr><td class="n">${esc(b.afhaalTijd ?? '')}</td><td class="n">${esc(b.nummer)}</td><td><b>${esc(b.naam)}</b><br>${tel(b.telefoon)}${b.personen ? `<br>${b.personen} pers.` : ''}</td><td>${lijnen(b)}${b.allergieen ? `<div class="w">Allergieën: ${esc(b.allergieen)}</div>` : ''}${b.opmerking ? `<div><i>${esc(b.opmerking)}</i></div>` : ''}</td><td class="r">${b.saldo > 0 ? `<b>${euro(b.saldo)}</b>` : 'betaald'}</td></tr>`).join('')}</tbody></table>`).join('');
   return `<h1>Feestbestellingen</h1><div>${aantal} bestellingen, afgedrukt op ${esc(moment.toLocaleString('nl-BE'))}</div>${deel}`;
 }
 const zoekTekst = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -90,11 +93,14 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
   }
 
   const drukDag = (inh: Record<string, string[]>) => drukAf('Feestbestellingen', lijstHtml(groepen, telt.length, inh));
-  async function drukAlles() {
+  async function drukAlles(): Promise<string | void> {
     if (inhoud) return drukDag(inhoud);
-    const x = await feest.inhoud(); // nog niet geladen: nu ophalen (de browser kan het venster dan wel tegenhouden; tweede klik lukt)
-    setInhoud(x);
-    drukDag(x);
+    // Nog niet geladen: nu ophalen (de browser kan het venster dan wel tegenhouden; tweede klik lukt).
+    // Lukt ook dat niet, dan toch de lijst afdrukken, zonder wat er in de pakketten zit.
+    let x: Record<string, string[]> | null = null;
+    try { x = await feest.inhoud(); setInhoud(x); } catch { /* zonder inhoud verder */ }
+    drukDag(x ?? {});
+    if (!x) return 'Afgedrukt zonder wat er in de pakketten zit: de server gaf het niet door. Probeer later opnieuw voor de volledige lijst.';
   }
 
   const morgen = plusDagen(vandaag(), 1);

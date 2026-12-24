@@ -285,10 +285,13 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
 
 // Bon om bij de bestelling te leggen (ook aan de doos). Onder een feestartikel staat wat er in de
 // verpakking zit: de omschrijving van het artikel (Beheer), zonder de prijsregels.
+// Wat nog te betalen is, staat ook bovenaan naast het nummer: loopt de bon over naar een tweede blad,
+// dan staat het toch op het blad dat aan de doos hangt.
 export function bon(b: Bestelling): string {
-  return `<div style="font-size:54px;font-weight:bold">${esc(b.nummer)}</div><h1>${esc(b.naam)}</h1>
+  const betaal = b.saldo > 0 ? `NOG TE BETALEN ${euro(b.saldo)}` : 'BETAALD';
+  return `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><span style="font-size:54px;font-weight:bold">${esc(b.nummer)}</span><b style="font-size:22px;text-align:right">${betaal}</b></div><h1>${esc(b.naam)}</h1>
     <p style="font-size:17px"><b>${b.afhaalDag ? esc(dagLang(b.afhaalDag)) : 'geen dag'}${b.afhaalTijd ? ` om ${esc(b.afhaalTijd)}` : ''}</b>${b.personen ? ` · ${b.personen} personen` : ''}${b.telefoon ? ` · ${esc(b.telefoon)}` : ''}</p>
     ${b.allergieen ? `<p class="w" style="font-size:16px">Allergieën: ${esc(b.allergieen)}</p>` : ''}${b.opmerking ? `<p>Opmerking: ${esc(b.opmerking)}</p>` : ''}
     <table>${b.lijnen.map((l) => `<tr><td class="n">${esc(aantalTekst(l))}</td><td style="font-size:15px">${esc(l.naam)}${l.isExtra ? ' <b>(extra)</b>' : ''}${inhoudHtml(l.productId ? b.inhoud?.[l.productId] : undefined)}</td><td class="r">${euro(l.totaal)}</td></tr>`).join('')}</table>
-    <p style="font-size:17px">Totaal ${euro(b.totaal)} · betaald ${euro(b.betaald)} · <b>${b.saldo > 0 ? `NOG TE BETALEN ${euro(b.saldo)}` : 'BETAALD'}</b>${wachtOpGeld(b) ? '<br>Overschrijving gevraagd: kijk eerst op de rekening.' : ''}</p>`;
+    <p style="font-size:17px">Totaal ${euro(b.totaal)} · betaald ${euro(b.betaald)} · <b>${betaal}</b>${wachtOpGeld(b) ? '<br>Overschrijving gevraagd: kijk eerst op de rekening.' : ''}</p>`;
 }

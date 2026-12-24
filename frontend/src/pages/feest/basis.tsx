@@ -226,7 +226,7 @@ export function drukAf(titel: string, inhoud: string, o: { voet?: boolean; css?:
     body{font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;margin:2mm}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:16px 0 6px;break-after:avoid}
     table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid #bbb;vertical-align:top}tr{page-break-inside:avoid}
     .n{font-size:17px;font-weight:bold;white-space:nowrap}.r{text-align:right;white-space:nowrap}.w{color:#a00;font-weight:bold}
-    @page{margin:12mm;@top-left{content:""}@bottom-right{content:${voet};font-family:Arial,Helvetica,sans-serif;font-size:9px;color:#555}}
+    @page{margin:8mm 12mm;@top-left{content:""}@bottom-right{content:${voet};font-family:Arial,Helvetica,sans-serif;font-size:9px;color:#555}}
     .i{font-size:12px;line-height:1.35;margin:4px 0 2px;color:#222}.i .t{height:6px}.ik{font-size:12px;line-height:1.35;margin:1px 0 5px 12px;color:#222}${o.css ?? ''}</style></head><body>${inhoud}</body></html>`);
   w.document.close();
   w.focus();
