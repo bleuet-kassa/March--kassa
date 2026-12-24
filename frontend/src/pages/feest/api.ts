@@ -40,7 +40,7 @@ export type BevestigStand = { problemen: string[]; bevestiging: Bevestiging | nu
 export type VerdeelRij = { id: string; nummer: string; naam: string; tijd: string | null; klantKiest: boolean };
 export type Keuken = {
   van: string; tot: string; bestellingen: number; personen: number;
-  rijen: { naam: string; eenheid: string; groep: string; aantal: number; extra: number; geschat: boolean; bestellingen: number }[];
+  rijen: { naam: string; eenheid: string; groep: string; aantal: number; extra: number; geschat: boolean; bestellingen: number; inhoud?: string[] }[];
   aandacht: { id: string; nummer: string; naam: string; dag: string | null; tijd: string | null; allergieen: string | null; opmerking: string | null }[];
 };
 export type BetalingInvoer = { bedrag: number | string; datum?: string; wijze?: string | null; inKassa?: boolean; verkoopId?: string | null; notitie?: string; sleutel?: string; forceer?: boolean };
@@ -77,6 +77,7 @@ export const feest = {
   verdeel: (datum: string) => roep<VerdeelRij[]>('GET', `/dagen/${datum}/verdeel`),
   verdeelToepassen: (datum: string, toewijzen: { id: string; tijd: string | null }[]) => roep<{ gedaan: number; niet: string[] }>('POST', `/dagen/${datum}/verdeel`, { toewijzen }),
   keuken: (van: string, tot: string) => roep<Keuken>('GET', `/keuken?van=${van}&tot=${tot}`),
+  inhoud: () => roep<Record<string, string[]>>('GET', '/inhoud'), // per feestartikel (productId): wat er in de verpakking zit
   tickets: (bedrag: string) => roep<Ticket[]>('GET', `/tickets?bedrag=${q(bedrag)}`),
   openTickets: () => roep<Ticket[]>('GET', '/tickets/open'),
   ticketGewoon: (id: string, gewoon: boolean) => roep<{ ok: true }>('POST', `/tickets/${q(id)}/gewoon`, { gewoon }),

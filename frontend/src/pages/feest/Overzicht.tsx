@@ -1,7 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { downloadExcel, feest, type Bestelling, type VerdeelRij } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, Label, plusDagen, rij, StatusLabel, stil, useActie, vandaag, wachtOpGeld,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inhoudKort, inp, kaart, klantKiest, Label, plusDagen, rij, StatusLabel, stil, useActie, vandaag, wachtOpGeld,
 } from './basis';
 
 // Overzicht: wie bestelde wat, wat is betaald en wanneer wordt het afgehaald.
@@ -16,6 +16,14 @@ const FILTERS: [string, string, (b: Bestelling) => boolean][] = [
   ['WEG', 'Geannuleerd', (b) => b.status === 'GEANNULEERD'],
 ];
 const teBevestigen = (b: Bestelling) => !['GEANNULEERD', 'AFGEHAALD'].includes(b.status) && (!b.bevestigdOp || b.bevestigingVerouderd) && !klantKiest(b);
+
+// De afdruk van alle bestellingen, per afhaaldag. Onder elk feestartikel staat kort wat er in de
+// verpakking zit (inhoud per productId, van de server).
+export function lijstHtml(groepen: [string, Bestelling[]][], aantal: number, inhoud: Record<string, string[]>, moment = new Date()): string {
+  const lijnen = (b: Bestelling) => b.lijnen.map((l) => `<div>${esc(`${aantalTekst(l)} ${l.naam}`)}${l.isExtra ? ' <b>(extra)</b>' : ''}${inhoudKort(l.productId ? inhoud[l.productId] : undefined)}</div>`).join('');
+  const deel = groepen.map(([d, bs]) => `<h2>${d ? esc(dagLang(d)) : 'Zonder afhaaldag'} (${bs.length})</h2><table><tr><th>Uur</th><th>Nr.</th><th style="width:24%">Klant</th><th>Bestelling</th><th class="r">Saldo</th></tr>${bs.map((b) => `<tr><td class="n">${esc(b.afhaalTijd ?? '')}</td><td class="n">${esc(b.nummer)}</td><td><b>${esc(b.naam)}</b><br><span style="white-space:nowrap">${esc(b.telefoon ?? '')}</span>${b.personen ? `<br>${b.personen} pers.` : ''}</td><td>${lijnen(b)}${b.allergieen ? `<div class="w">Allergieën: ${esc(b.allergieen)}</div>` : ''}${b.opmerking ? `<div><i>${esc(b.opmerking)}</i></div>` : ''}</td><td class="r">${b.saldo > 0 ? `<b>${euro(b.saldo)}</b>` : 'betaald'}</td></tr>`).join('')}</table>`).join('');
+  return `<h1>Feestbestellingen</h1><div>${aantal} bestellingen, afgedrukt op ${esc(moment.toLocaleString('nl-BE'))}</div>${deel}`;
+}
 const zoekTekst = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Bestelling[]; mailAan: boolean; open: (id: string) => void; herlaad: () => Promise<void>; nieuw: () => void }) {
@@ -24,8 +32,16 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
   const [zoek, setZoek] = useState('');
   const [verdeling, setVerdeling] = useState<{ dag: string; lijst: VerdeelRij[] } | null>(null);
   const [voortgang, setVoortgang] = useState('');
+  // Wat er in de verpakking van elk feestartikel zit, voor de afdruk. Vooraf geladen: het
+  // afdrukvenster moet meteen bij de klik opengaan, anders houdt de browser het tegen.
+  const [inhoud, setInhoud] = useState<Record<string, string[]> | null>(null);
   const stop = useRef(false);
   const actie = useActie();
+  useEffect(() => {
+    let weg = false;
+    feest.inhoud().then((x) => { if (!weg) setInhoud(x); }).catch(() => undefined); // lukt het niet, dan opnieuw bij het afdrukken
+    return () => { weg = true; };
+  }, [alle]);
 
   const perDag = useMemo(() => {
     const m = new Map<string, number>();
@@ -73,9 +89,12 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
     return `${goed} ${goed === 1 ? 'mail' : 'mails'} verstuurd.${stop.current ? ' Je stopte voor het einde.' : ''}`;
   }
 
-  function drukDag() {
-    const deel = groepen.map(([d, bs]) => `<h2>${d ? esc(dagLang(d)) : 'Zonder afhaaldag'} (${bs.length})</h2><table><tr><th>Uur</th><th>Nr.</th><th>Klant</th><th>Bestelling</th><th class="r">Saldo</th></tr>${bs.map((b) => `<tr><td class="n">${esc(b.afhaalTijd ?? '')}</td><td class="n">${esc(b.nummer)}</td><td><b>${esc(b.naam)}</b><br>${esc(b.telefoon ?? '')}${b.personen ? `<br>${b.personen} pers.` : ''}</td><td>${b.lijnen.map((l) => esc(`${aantalTekst(l)} ${l.naam}`) + (l.isExtra ? ' <b>(extra)</b>' : '')).join('<br>')}${b.allergieen ? `<br><span class="w">Allergieën: ${esc(b.allergieen)}</span>` : ''}${b.opmerking ? `<br><i>${esc(b.opmerking)}</i>` : ''}</td><td class="r">${b.saldo > 0 ? `<b>${euro(b.saldo)}</b>` : 'betaald'}</td></tr>`).join('')}</table>`).join('');
-    drukAf('Feestbestellingen', `<h1>Feestbestellingen</h1><div>${telt.length} bestellingen, afgedrukt op ${esc(new Date().toLocaleString('nl-BE'))}</div>${deel}`);
+  const drukDag = (inh: Record<string, string[]>) => drukAf('Feestbestellingen', lijstHtml(groepen, telt.length, inh));
+  async function drukAlles() {
+    if (inhoud) return drukDag(inhoud);
+    const x = await feest.inhoud(); // nog niet geladen: nu ophalen (de browser kan het venster dan wel tegenhouden; tweede klik lukt)
+    setInhoud(x);
+    drukDag(x);
   }
 
   const morgen = plusDagen(vandaag(), 1);
@@ -102,7 +121,7 @@ export function Overzicht({ alle, mailAan, open, herlaad, nieuw }: { alle: Beste
         <span>Betaald <b>{euro(som('betaald'))}</b></span>
         <span style={{ color: saldo > 0 ? '#9a3412' : '#166534' }}>Nog te ontvangen <b>{euro(saldo)}</b></span>
         <span style={{ ...rij, marginLeft: 'auto' }}>
-          <button type="button" onClick={() => actie.doe(async () => drukDag())} disabled={!lijst.length} style={btnGrijs}>Afdrukken</button>
+          <button type="button" onClick={() => actie.doe(drukAlles)} disabled={!lijst.length} style={btnGrijs}>Afdrukken</button>
           <button type="button" onClick={() => actie.doe(downloadExcel)} style={btnGrijs}>Excel</button>
           {mailAan && teMailen.length > 0 && <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`${teMailen.length} ${teMailen.length === 1 ? 'klant krijgt' : 'klanten krijgen'} nu een bevestiging per mail: ${namen(teMailen)}. Versturen?`, () => mailAlles(teMailen))} style={btnBlauw}>Mail {teMailen.length} {teMailen.length === 1 ? 'bevestiging' : 'bevestigingen'}</button>}
           {mailAan && teVragen.length > 0 && <button type="button" disabled={actie.bezig} onClick={() => actie.vraagEerst(`${teVragen.length} ${teVragen.length === 1 ? 'klant krijgt' : 'klanten krijgen'} nu een mail om zelf een vrij uur te kiezen: ${namen(teVragen)}.${zonderDag ? ` ${zonderDag === teVragen.length ? (zonderDag === 1 ? 'Deze klant kiest' : 'Deze klanten kiezen') : `${zonderDag} daarvan ${zonderDag === 1 ? 'kiest' : 'kiezen'}`} ook zelf de dag, uit alle open dagen.` : ''} Versturen?`, () => mailAlles(teVragen))} style={btnBlauw}>Laat {teVragen.length} {teVragen.length === 1 ? 'klant' : 'klanten'} een uur kiezen</button>}

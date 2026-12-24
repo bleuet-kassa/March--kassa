@@ -3,7 +3,7 @@ import type { Ticket as KassaTicketData } from '../../api/client';
 import { Innen, KassaTicket } from './Innen';
 import { feest, type Bestelling, type Keuken as KeukenData, type Ticket } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inp, kaart, lab, momentTekst, rij, stil, useActie, vandaag,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, chip, dagKort, dagLang, drukAf, esc, euro, inhoudHtml, inp, kaart, lab, momentTekst, rij, stil, useActie, vandaag,
 } from './basis';
 
 const dagenMet = (alle: Bestelling[]) => [...new Set(alle.filter((b) => b.status !== 'GEANNULEERD' && b.afhaalDag).map((b) => b.afhaalDag as string))].sort();
@@ -77,6 +77,12 @@ export function Afhalen({ alle, vervang, open, herlaad }: { alle: Bestelling[]; 
 }
 
 // --- Keuken: wat moet er gemaakt worden ----------------------------------------------------------------
+// De afdruk: per groep hoeveel er van elk artikel nodig is, onder een feestartikel voluit wat erin zit.
+export function keukenHtml(data: KeukenData, titel: string): string {
+  const groepen = [...new Set(data.rijen.map((r) => r.groep))];
+  return `<h1>Keukenlijst: ${esc(titel)}</h1><div>${data.bestellingen} bestellingen, ${data.personen} personen</div>${groepen.map((g) => `<h2>${esc(g)}</h2><table>${data.rijen.filter((r) => r.groep === g).map((r) => `<tr><td class="n" style="width:90px">${esc(aantalTekst(r))}</td><td style="font-size:15px">${esc(r.naam)}${r.geschat ? ' (bij benadering)' : ''}${inhoudHtml(r.inhoud)}</td></tr>`).join('')}</table>`).join('')}${data.aandacht.length ? `<h2>Allergieën en opmerkingen</h2><table>${data.aandacht.map((a) => `<tr><td class="n">${esc(a.nummer)}</td><td>${esc(a.naam)}<br>${a.dag ? esc(dagKort(a.dag)) : ''} ${esc(a.tijd ?? '')}</td><td>${a.allergieen ? `<span class="w">${esc(a.allergieen)}</span><br>` : ''}${esc(a.opmerking ?? '')}</td></tr>`).join('')}</table>` : ''}`;
+}
+
 export function Keuken({ alle, open }: { alle: Bestelling[]; open: (id: string) => void }) {
   const dagen = useMemo(() => dagenMet(alle), [alle]);
   const [van, setVan] = useState(() => dagen.find((d) => d >= vandaag()) ?? vandaag());
@@ -92,10 +98,7 @@ export function Keuken({ alle, open }: { alle: Bestelling[]; open: (id: string) 
   }, [van, tot, alle, setFout]);
   const groepen = [...new Set(data?.rijen.map((r) => r.groep) ?? [])];
   const titel = van === tot ? dagLang(van) : `${dagKort(van)} tot ${dagKort(tot)}`;
-  const druk = () => {
-    if (!data) return;
-    drukAf('Keukenlijst', `<h1>Keukenlijst: ${esc(titel)}</h1><div>${data.bestellingen} bestellingen, ${data.personen} personen</div>${groepen.map((g) => `<h2>${esc(g)}</h2><table>${data.rijen.filter((r) => r.groep === g).map((r) => `<tr><td class="n" style="width:90px">${esc(aantalTekst(r))}</td><td style="font-size:15px">${esc(r.naam)}${r.geschat ? ' (bij benadering)' : ''}</td></tr>`).join('')}</table>`).join('')}${data.aandacht.length ? `<h2>Allergieën en opmerkingen</h2><table>${data.aandacht.map((a) => `<tr><td class="n">${esc(a.nummer)}</td><td>${esc(a.naam)}<br>${a.dag ? esc(dagKort(a.dag)) : ''} ${esc(a.tijd ?? '')}</td><td>${a.allergieen ? `<span class="w">${esc(a.allergieen)}</span><br>` : ''}${esc(a.opmerking ?? '')}</td></tr>`).join('')}</table>` : ''}`);
-  };
+  const druk = () => { if (data) drukAf('Keukenlijst', keukenHtml(data, titel)); };
   return (
     <div>
       <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 8 }}>

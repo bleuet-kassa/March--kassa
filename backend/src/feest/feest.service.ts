@@ -354,18 +354,27 @@ export class FeestService {
 
   async een(id: string) {
     const b = await this.vol(id);
-    const ids = [...new Set(b.lijnen.map((l) => l.productId).filter((x): x is string => !!x))];
-    const [tickets, logboek, artikels] = await Promise.all([
+    const [tickets, logboek, inhoud] = await Promise.all([
       this.ticketsVan(b.betalingen.map((p) => p.verkoopId)),
       this.prisma.feestlog.findMany({ where: { bestellingId: b.id }, orderBy: { moment: 'desc' }, take: 100 }),
-      // Wat er in de verpakking zit, voor de bon: enkel bij de feestartikels (een fles wijn erbij spreekt voor zich).
-      ids.length ? this.prisma.product.findMany({ where: { id: { in: ids }, afdeling: { naam: AFDELING } }, select: { id: true, omschrijving: true } }) : Promise.resolve([] as { id: string; omschrijving: string | null }[]),
+      this.verpakking(b.lijnen.map((l) => l.productId)),
     ]);
     const buiten = this.naarBuiten(b, tickets);
-    const inhoud: Record<string, string[]> = {};
-    for (const a of artikels) { const regels = bonInhoud(a.omschrijving); if (regels.length) inhoud[a.id] = regels; }
     return { ...buiten, mcRuimte: ((await this.mcRuimte([buiten])).get(b.id) ?? 0) / 100, logboek: logboek.map((l) => ({ moment: l.moment, door: l.door, tekst: l.tekst })), inhoud };
   }
+
+  // Wat er in de verpakking zit, per artikel (productId), voor de bon en de lijsten: de omschrijving
+  // zonder de prijsregels (bonInhoud). Enkel bij de feestartikels: een fles wijn erbij spreekt voor
+  // zich. Zonder ids: alle feestartikels.
+  private async verpakking(ids?: (string | null)[]): Promise<Record<string, string[]>> {
+    const uniek = ids && [...new Set(ids.filter((x): x is string => !!x))];
+    if (uniek && !uniek.length) return {};
+    const artikels = await this.prisma.product.findMany({ where: { ...(uniek ? { id: { in: uniek } } : {}), afdeling: { naam: AFDELING } }, select: { id: true, omschrijving: true } });
+    const uit: Record<string, string[]> = {};
+    for (const a of artikels) { const regels = bonInhoud(a.omschrijving); if (regels.length) uit[a.id] = regels; }
+    return uit;
+  }
+  inhoud() { return this.verpakking(); }
 
   private leesInvoer(input: any) {
     const naam = tekst(input?.naam, 'De naam', 120);
@@ -975,11 +984,19 @@ export class FeestService {
     if (!isDatum(van) || !isDatum(tot) || tot < van) throw new BadRequestException('Kies een geldige periode.');
     const best = await this.prisma.feestbestelling.findMany({ where: { status: { not: 'GEANNULEERD' }, afhaalDag: { gte: van, lte: tot } }, include: VOL, orderBy: [{ afhaalDag: 'asc' }, { afhaalTijd: 'asc' }, { volgnummer: 'asc' }] });
     const ids = [...new Set(best.flatMap((b) => b.lijnen.map((l) => l.productId)).filter((x): x is string => !!x))];
-    const prod = new Map((await this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, categorie: { select: { naam: true } }, afdeling: { select: { naam: true } } } })).map((p) => [p.id, p.categorie?.naam ?? p.afdeling?.naam ?? 'Andere']));
-    const per = new Map<string, { naam: string; eenheid: string; groep: string; aantal: number; extra: number; geschat: boolean; bestellingen: number }>();
+    const [producten, inhoud] = await Promise.all([
+      this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, categorie: { select: { naam: true } }, afdeling: { select: { naam: true } } } }),
+      this.verpakking(ids),
+    ]);
+    const prod = new Map(producten.map((p) => [p.id, p.categorie?.naam ?? p.afdeling?.naam ?? 'Andere']));
+    // inhoud: wat er in de verpakking zit (enkel bij feestartikels), voor de afdruk.
+    const per = new Map<string, { naam: string; eenheid: string; groep: string; aantal: number; extra: number; geschat: boolean; bestellingen: number; inhoud?: string[] }>();
     for (const b of best) for (const l of b.lijnen) {
       const k = `${l.naam}|${l.eenheid}`;
-      const r = per.get(k) ?? { naam: l.naam, eenheid: l.eenheid, groep: (l.productId && prod.get(l.productId)) || 'Andere', aantal: 0, extra: 0, geschat: false, bestellingen: 0 };
+      const g = (l.productId && prod.get(l.productId)) || 'Andere';
+      const r = per.get(k) ?? { naam: l.naam, eenheid: l.eenheid, groep: g, aantal: 0, extra: 0, geschat: false, bestellingen: 0 };
+      if (r.groep === 'Andere') r.groep = g; // eerst met de hand getypt, later als artikel gekozen (zoals in de Excel)
+      r.inhoud ??= l.productId ? inhoud[l.productId] : undefined;
       const n = Number(l.aantal);
       r.aantal = Math.round((r.aantal + n) * 1000) / 1000;
       if (l.isExtra) r.extra = Math.round((r.extra + n) * 1000) / 1000;

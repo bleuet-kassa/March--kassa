@@ -39,6 +39,9 @@ export class FeestController {
 
   @Get('keuken')
   keuken(@Query('van') van?: string, @Query('tot') tot?: string) { return this.feest.keuken(van, tot); }
+  // Wat er in de verpakking van elk feestartikel zit, voor de afdruk van alle bestellingen.
+  @Get('inhoud')
+  inhoud() { return this.feest.inhoud(); }
 
   @Get('tickets')
   tickets(@Query('bedrag') bedrag?: string) { return this.feest.tickets(bedrag); }

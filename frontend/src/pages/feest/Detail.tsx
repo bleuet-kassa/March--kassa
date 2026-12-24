@@ -3,7 +3,7 @@ import { getTicket, type Ticket as KassaTicketData } from '../../api/client';
 import { Innen, KassaTicket } from './Innen';
 import { feest, type Artikel, type Bestelling, type Betaling, type BevestigStand, type Extra } from './api';
 import {
-  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inp, kaart, klantKiest, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, wachtOpGeld, WIJZEN,
+  aantalTekst, ActieMelding, BetaalLabel, BLAUW, btnBlauw, btnGrijs, btnGroen, btnRood, dagKort, dagLang, drukAf, esc, euro, inhoudHtml, inp, kaart, klantKiest, kop, lab, leesGetal, momentTekst, rij, sleutel, StatusLabel, stil, TicketKiezer, useActie, vandaag, VIA, wachtOpGeld, WIJZEN,
 } from './basis';
 
 // Eén bestelling: gegevens, betalingen met saldo, extra's bijverkopen, bevestigen en afhalen.
@@ -282,10 +282,6 @@ function Bevestigen({ b, neem }: { b: Bestelling; neem: (b: Bestelling) => void 
 
 // Bon om bij de bestelling te leggen (ook aan de doos). Onder een feestartikel staat wat er in de
 // verpakking zit: de omschrijving van het artikel (Beheer), zonder de prijsregels.
-const kopje = (r: string) => /[A-Za-zÀ-ÖØ-öø-ÿ]{3}/.test(r) && r === r.toUpperCase() && r !== r.toLowerCase();
-const inhoudHtml = (regels: string[] | undefined) => (regels?.length
-  ? `<div class="i">${regels.map((r) => (r ? `<div>${kopje(r) ? `<b>${esc(r)}</b>` : esc(r)}</div>` : '<div class="t"></div>')).join('')}</div>`
-  : '');
 export function bon(b: Bestelling): string {
   return `<div style="font-size:54px;font-weight:bold">${esc(b.nummer)}</div><h1>${esc(b.naam)}</h1>
     <p style="font-size:17px"><b>${b.afhaalDag ? esc(dagLang(b.afhaalDag)) : 'geen dag'}${b.afhaalTijd ? ` om ${esc(b.afhaalTijd)}` : ''}</b>${b.personen ? ` · ${b.personen} personen` : ''}${b.telefoon ? ` · ${esc(b.telefoon)}` : ''}</p>

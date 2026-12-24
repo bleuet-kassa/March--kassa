@@ -188,14 +188,44 @@ export function TicketKiezer({ bedrag, kies, sluit }: { bedrag: string; kies: (t
 
 // --- Afdrukken -----------------------------------------------------------------------------------
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+
+// Wat er in de verpakking van een feestartikel zit (de server geeft de regels, zie bonInhoud).
+// Een kopje is kort en in hoofdletters (KOUD · FROID); een zin in hoofdletters is geen kopje.
+export const kopje = (r: string) => r.length <= 40 && /[A-Za-zÀ-ÖØ-öø-ÿ]{3}/.test(r) && r === r.toUpperCase() && r !== r.toLowerCase()
+  && !/[.!?]$/.test(r) && !/:\s*\S/.test(r);
+// Voluit, regel per regel: op de bon en de keukenlijst.
+export const inhoudHtml = (regels: string[] | undefined) => (regels?.length
+  ? `<div class="i">${regels.map((r) => (r ? `<div>${kopje(r) ? `<b>${esc(r)}</b>` : esc(r)}</div>` : '<div class="t"></div>')).join('')}</div>`
+  : '');
+// Kort, voor de lijst met alle bestellingen (dezelfde inhoud komt daar bij elke bestelling terug):
+// per kopje één alinea, de regels erachter gescheiden door een punt ("KOUD · FROID: carpaccio · venkel").
+export function inhoudKort(regels: string[] | undefined): string {
+  if (!regels?.length) return '';
+  const blokken: { kop: string | null; delen: string[] }[] = [];
+  let nu: { kop: string | null; delen: string[] } | null = null;
+  for (const r of regels) {
+    if (!r) { if (nu && (nu.delen.length || !nu.kop)) nu = null; continue; } // een lege regel sluit het blok, niet een kopje zonder inhoud
+    if (kopje(r)) { nu = { kop: r.replace(/\s*:$/, ''), delen: [] }; blokken.push(nu); continue; }
+    if (!nu) { nu = { kop: null, delen: [] }; blokken.push(nu); }
+    nu.delen.push(r);
+  }
+  // Vaste spatie voor het punt: een nieuwe regel begint nooit met een punt.
+  return `<div class="ik">${blokken.map((b) => `<div>${b.kop ? `<b>${esc(b.kop)}</b>${b.delen.length ? ': ' : ''}` : ''}${b.delen.map(esc).join('&nbsp;· ')}</div>`).join('')}</div>`;
+}
+
+// Tekst veilig in een CSS-string (de voettekst van de afdruk).
+const cssTekst = (s: string) => `"${s.replace(/[\\"]/g, '\\$&').replace(/[\n\r<>]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
 export function drukAf(titel: string, inhoud: string) {
   const w = window.open('', '_blank');
   if (!w) throw new Error('De browser hield het afdrukvenster tegen. Sta pop-ups toe voor deze site.');
+  // Elk blad houdt een rand, ook blad 2 van een lange lijst, met onderaan de titel en het bladnummer.
+  // De lege kop- en voettekst houden de datum en het webadres van de browser van het papier.
   w.document.write(`<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>${esc(titel)}</title><style>
-    body{font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;margin:14mm}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:16px 0 6px}
+    body{font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;margin:2mm}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:16px 0 6px;break-after:avoid}
     table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid #bbb;vertical-align:top}tr{page-break-inside:avoid}
-    .n{font-size:17px;font-weight:bold;white-space:nowrap}.r{text-align:right;white-space:nowrap}.w{color:#a00;font-weight:bold}@page{margin:0}
-    .i{font-size:12px;line-height:1.35;margin:4px 0 2px;color:#222}.i .t{height:6px}</style></head><body>${inhoud}</body></html>`);
+    .n{font-size:17px;font-weight:bold;white-space:nowrap}.r{text-align:right;white-space:nowrap}.w{color:#a00;font-weight:bold}
+    @page{margin:12mm;@top-left{content:""}@bottom-right{content:${cssTekst(titel)} " · blad " counter(page) " van " counter(pages);font-family:Arial,Helvetica,sans-serif;font-size:9px;color:#555}}
+    .i{font-size:12px;line-height:1.35;margin:4px 0 2px;color:#222}.i .t{height:6px}.ik{font-size:12px;line-height:1.35;margin:1px 0 5px 12px;color:#222}</style></head><body>${inhoud}</body></html>`);
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 300);
