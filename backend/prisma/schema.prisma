@@ -689,6 +689,9 @@ model Dagafsluiting {
   facturenTotaal Decimal      @default(0) @db.Decimal(10, 2)
   perBetaalwijze Json         // { CASH: 123.45, BANCONTACT: ... }
   perBtwTarief   Json         // [{ percentage, maatstaf, btw }]
+  // Betaalwijze van een verkoop achteraf gecorrigeerd terwijl deze dag nog niet in Scrada stond:
+  // perBetaalwijze schoof mee (totaal en BTW blijven gelijk). Elke correctie staat hier, met wie en wanneer.
+  correcties     Json?        // betaalwijze achteraf gecorrigeerd: [{ op, door, verkoopId, ticketOp, bedrag, van: [{ betaalwijze, bedrag }], naar, perVoor, perNa, methode, afwijking? }]
   createdAt      DateTime     @default(now())
 
   verkopen       Verkoop[]

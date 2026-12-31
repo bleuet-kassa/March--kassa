@@ -9,7 +9,10 @@ import { Betaalwijze, GebruikerRol, Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { VerkoopfacturenService } from '../verkoopfacturen/verkoopfacturen.service';
+import { ScradaService } from '../scrada/scrada.service';
 import { volgendCadeaubonnummer } from '../common/cadeaubonnummer';
+import { boekdatumVan } from '../common/kassadag';
+import { betaalNaam } from '../common/betaalnaam';
 
 // Wettelijke cash-limiet in België: max. €3.000 contant per transactie.
 const CASH_LIMIET = 3000;
@@ -58,6 +61,33 @@ export type AfrekenIntern = {
 // Werk met centen om afrondingsfouten met kommagetallen te vermijden.
 const naarCent = (n: number) => Math.round(n * 100);
 const naarEuro = (c: number) => c / 100;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+// Wat van een verkoop nodig is om te weten wat ze bijdraagt aan "per betaalwijze" van haar dag.
+type TeltInDag = {
+  betaalwijze: Betaalwijze | null; buitenDagontvangsten: boolean; rekeningBedrijfId: string | null; klantId: string | null; factuurGewenst: boolean;
+  betalingen: { betaalwijze: Betaalwijze; bedrag: number | Prisma.Decimal }[];
+  lijnen: { lijnTotaal: Prisma.Decimal | null; eenheidsprijs: Prisma.Decimal; aantal: Prisma.Decimal }[];
+};
+// Bedragen per betaalwijze: q bij p optellen (maal 1) of ervan aftrekken (maal -1). Wat op nul uitkomt, valt weg.
+type PerBetaalwijze = Record<string, number>;
+const telOp = (p: PerBetaalwijze, q: PerBetaalwijze, maal: 1 | -1): PerBetaalwijze => {
+  const uit: PerBetaalwijze = {};
+  for (const k of Object.keys({ ...p, ...q })) {
+    const b = r2(Number(p[k] ?? 0) + maal * Number(q[k] ?? 0));
+    if (Math.abs(b) >= 0.005) uit[k] = b;
+  }
+  return uit;
+};
+const zelfdeBedragen = (p: PerBetaalwijze, q: PerBetaalwijze) => !Object.keys(telOp(p, q, -1)).length;
+const alsLijst = (p: PerBetaalwijze) => Object.entries(p).map(([betaalwijze, bedrag]) => ({ betaalwijze, bedrag }));
+// Wat er met de dagafsluiting gebeurde na een correctie van de betaalwijze op een afgesloten dag.
+export type DagCorrectie = {
+  boekdatum: string;
+  aangepast: boolean;
+  reden?: 'IN_SCRADA' | 'VOOR_STARTDATUM' | 'GEEN_ONTVANGST' | 'BEDRIJF_OP_FACTUUR' | 'ONGEWIJZIGD';
+  // De dag telt zoveel meer (+) of minder (-) dan haar verkopen, los van deze correctie.
+  afwijking?: { betaalwijze: string; bedrag: number }[];
+};
 // Lijntotaal in centen voor een stukprijs zonder korting of afronding (zoals in de webshop).
 export const lijnCent = (prijs: number, aantal: number) => Math.round(naarCent(prijs) * aantal);
 
@@ -71,7 +101,7 @@ const naarBoven = (cent: number, stap: number) => {
 
 @Injectable()
 export class SalesService {
-  constructor(private prisma: PrismaService, private facturen: VerkoopfacturenService) {}
+  constructor(private prisma: PrismaService, private facturen: VerkoopfacturenService, private scrada: ScradaService) {}
 
   // Rekent een verkoop af: schrijft de verkoop + lijnen weg, verlaagt de
   // winkelstock en berekent de BTW per lijn. Alles in één transactie zodat
@@ -498,13 +528,14 @@ export class SalesService {
   }
 
   // Verifieert dat het opgegeven wachtwoord van een (actieve) beheerder is.
-  private async beheerderCheck(wachtwoord: string) {
+  // Geeft de naam van die beheerder terug.
+  private async beheerderCheck(wachtwoord: string): Promise<string> {
     const admins = await this.prisma.gebruiker.findMany({
       where: { actief: true, rol: { in: [GebruikerRol.BEHEER, GebruikerRol.BEHEERDER] } },
-      select: { wachtwoordHash: true },
+      select: { naam: true, wachtwoordHash: true },
     });
     for (const a of admins) {
-      if (await bcrypt.compare(wachtwoord ?? '', a.wachtwoordHash)) return;
+      if (await bcrypt.compare(wachtwoord ?? '', a.wachtwoordHash)) return a.naam;
     }
     // Bewust 403 (niet 401): een fout beheerderswachtwoord mag de kassasessie
     // NIET uitloggen (de globale 401-interceptor stuurt anders terug naar login).
@@ -526,41 +557,156 @@ export class SalesService {
 
   // Wijzigt de betaalwijze van een bestaande verkoop (bv. verkeerd aangeduid), eventueel in twee
   // delen (bv. een stuk met maaltijdcheques). Vereist het beheerderswachtwoord (bevestiging +
-  // autorisatie); mag ook voor reeds afgesloten verkopen — de beheerder past het dan ook in Scrada aan.
-  async wijzigBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string, delen?: { betaalwijze: Betaalwijze; bedrag: number }[]) {
-    await this.beheerderCheck(wachtwoord);
-    const verkoop = await this.prisma.verkoop.findUnique({ where: { id }, include: { betalingen: true, factuur: { select: { betaaldBedrag: true } } } });
-    if (!verkoop) throw new NotFoundException('Verkoop niet gevonden.');
-    const totaal = Number(verkoop.totaal);
-    const betalingen = this.leesBetalingen(Array.isArray(delen) && delen.length ? delen : [{ betaalwijze, bedrag: totaal }], totaal);
-    // Op rekening, en al gefactureerd of in een afgesloten dag: dat geld komt binnen via Open rekeningen.
-    // Hier wijzigen zou het bedrag overal laten verdwijnen, of twee keer laten tellen.
-    const opRekening = verkoop.kanaal === 'KASSA' && !verkoop.betaalwijze && !!(verkoop.rekeningBedrijfId || verkoop.klantId);
-    if (opRekening && (verkoop.afgesloten || verkoop.gefactureerd || verkoop.factuurId)) {
-      throw new BadRequestException('Deze aankoop staat op rekening en is al gefactureerd of in een afgesloten dag geteld. Een particulier betaalt via Open rekeningen, een bedrijf betaalt zijn factuur met een overschrijving.');
-    }
-    // Die betaling telt al mee op haar eigen dag: het ticket ook nog op betaald zetten, telt het geld dubbel.
-    if (Number(verkoop.factuur?.betaaldBedrag ?? 0) !== 0) {
-      throw new BadRequestException('Op de rekening van dit ticket is al betaald via Open rekeningen. De betaalwijze van het ticket blijft dus zoals ze is.');
-    }
-    // Bij een terugbetaling als tegoedbon hoort een bon in het register: die verandert hier niet mee.
-    const tegoedCent = (d: { betaalwijze: Betaalwijze; bedrag: number | Prisma.Decimal }[]) =>
-      d.reduce((s, b) => s + (b.betaalwijze === 'CADEAUBON' ? Math.min(0, Math.round(Number(b.bedrag) * 100)) : 0), 0);
-    const was = verkoop.betalingen.length ? verkoop.betalingen : verkoop.betaalwijze ? [{ betaalwijze: verkoop.betaalwijze, bedrag: totaal }] : [];
-    if (tegoedCent(was) !== tegoedCent(betalingen)) {
-      throw new BadRequestException('Bij een terugbetaling als tegoedbon hoort een bon in het register. Annuleer deze verkoop en geef ze opnieuw in, dan klopt dat register ook.');
-    }
-    // De bedragen per betaalwijze gaan mee: daarmee rekent de dagafsluiting. De factuur van dit ticket volgt.
+  // autorisatie); mag ook voor reeds afgesloten verkopen. Staat die dag nog niet in Scrada, dan
+  // schuift het bedrag in de bewaarde dagafsluiting mee naar de nieuwe betaalwijze; staat ze er
+  // al in, dan blijft de dagafsluiting zoals ze was en past de beheerder het in Scrada aan.
+  async wijzigBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string, delen?: { betaalwijze: Betaalwijze; bedrag: number }[], ingelogd?: string | null) {
+    const beheerder = await this.beheerderCheck(wachtwoord);
     const bij = await this.prisma.$transaction(async (tx) => {
+      // Eén wijziging tegelijk per verkoop: twee keer dezelfde correctie (dubbele klik) mag de
+      // dagafsluiting geen twee keer verschuiven. Daarom alles lezen nadat de verkoop vastligt.
+      await tx.$queryRaw`SELECT id FROM "Verkoop" WHERE id = ${id} FOR UPDATE`;
+      const verkoop = await tx.verkoop.findUnique({
+        where: { id },
+        include: { betalingen: true, factuur: { select: { betaaldBedrag: true } }, lijnen: { select: { lijnTotaal: true, eenheidsprijs: true, aantal: true } } },
+      });
+      if (!verkoop) throw new NotFoundException('Verkoop niet gevonden.');
+      const totaal = Number(verkoop.totaal);
+      const betalingen = this.leesBetalingen(Array.isArray(delen) && delen.length ? delen : [{ betaalwijze, bedrag: totaal }], totaal);
+      // Op rekening, en al gefactureerd of in een afgesloten dag: dat geld komt binnen via Open rekeningen.
+      // Hier wijzigen zou het bedrag overal laten verdwijnen, of twee keer laten tellen.
+      const opRekening = verkoop.kanaal === 'KASSA' && !verkoop.betaalwijze && !!(verkoop.rekeningBedrijfId || verkoop.klantId);
+      if (opRekening && (verkoop.afgesloten || verkoop.gefactureerd || verkoop.factuurId)) {
+        throw new BadRequestException('Deze aankoop staat op rekening en is al gefactureerd of in een afgesloten dag geteld. Een particulier betaalt via Open rekeningen, een bedrijf betaalt zijn factuur met een overschrijving.');
+      }
+      // Die betaling telt al mee op haar eigen dag: het ticket ook nog op betaald zetten, telt het geld dubbel.
+      if (Number(verkoop.factuur?.betaaldBedrag ?? 0) !== 0) {
+        throw new BadRequestException('Op de rekening van dit ticket is al betaald via Open rekeningen. De betaalwijze van het ticket blijft dus zoals ze is.');
+      }
+      // Bij een terugbetaling als tegoedbon hoort een bon in het register: die verandert hier niet mee.
+      const tegoedCent = (d: { betaalwijze: Betaalwijze; bedrag: number | Prisma.Decimal }[]) =>
+        d.reduce((s, b) => s + (b.betaalwijze === 'CADEAUBON' ? Math.min(0, Math.round(Number(b.bedrag) * 100)) : 0), 0);
+      const was = verkoop.betalingen.length ? verkoop.betalingen : verkoop.betaalwijze ? [{ betaalwijze: verkoop.betaalwijze, bedrag: totaal }] : [];
+      if (tegoedCent(was) !== tegoedCent(betalingen)) {
+        throw new BadRequestException('Bij een terugbetaling als tegoedbon hoort een bon in het register. Annuleer deze verkoop en geef ze opnieuw in, dan klopt dat register ook.');
+      }
+      // De bedragen per betaalwijze gaan mee: daarmee rekent de dagafsluiting. De factuur van dit ticket volgt.
       const v = await tx.verkoop.update({
         where: { id },
         data: { betaalwijze: betalingen[0].betaalwijze, betalingen: { deleteMany: {}, create: betalingen.map((b) => ({ betaalwijze: b.betaalwijze, bedrag: new Prisma.Decimal(b.bedrag) })) } },
         include: { lijnen: { include: { product: true } }, gebruiker: true, betalingen: true },
       });
       await this.facturen.werkTicketfactuurBij(id, tx);
-      return v;
+      const dag = verkoop.afgesloten && verkoop.dagafsluitingId ? await this.schuifInDagafsluiting(tx, verkoop, betalingen, { beheerder, ingelogd: ingelogd ?? null }) : null;
+      return { v, dag };
     });
-    return this.metTicket(bij);
+    return { ...this.metTicket(bij.v), dagafsluiting: bij.dag };
+  }
+
+  // Wat een verkoop bijdraagt aan "per betaalwijze" van haar dagafsluiting, precies zoals de
+  // dagafsluiting dat telt (DagafsluitingService.bouwRapport). Eigen gebruik en aankopen van
+  // bedrijven op factuur tellen daar niet mee: dan null.
+  private bijdrage(v: TeltInDag): Record<string, number> | null {
+    if (v.betaalwijze === 'EIGEN_REKENING' || v.buitenDagontvangsten) return null;
+    const per: Record<string, number> = {};
+    if (v.betalingen.length) {
+      for (const b of v.betalingen) per[b.betaalwijze] = r2((per[b.betaalwijze] ?? 0) + Number(b.bedrag));
+      return per;
+    }
+    const incl = v.lijnen.reduce((s, l) => s + (l.lijnTotaal != null ? Number(l.lijnTotaal) : r2(Number(l.eenheidsprijs) * Number(l.aantal))), 0);
+    per[v.betaalwijze ?? ((v.rekeningBedrijfId || v.klantId || v.factuurGewenst) ? 'OP_REKENING' : 'ONBEKEND')] = r2(incl);
+    return per;
+  }
+
+  // "Per betaalwijze" van een afgesloten dag opnieuw tellen uit haar verkopen en de betalingen van
+  // open rekeningen die erop meetelden, met dezelfde regels als bij het afsluiten.
+  private async telPerBetaalwijze(tx: Prisma.TransactionClient, dagafsluitingId: string) {
+    const verkopen = await tx.verkoop.findMany({
+      where: { dagafsluitingId, geannuleerd: false },
+      include: { betalingen: true, lijnen: { select: { lijnTotaal: true, eenheidsprijs: true, aantal: true } } },
+    });
+    const rekening = await tx.rekeningBetaling.findMany({ where: { dagafsluitingId } });
+    const per: Record<string, number> = {};
+    for (const v of verkopen) {
+      for (const [k, b] of Object.entries(this.bijdrage(v) ?? {})) per[k] = r2((per[k] ?? 0) + b);
+    }
+    // Betaling van een open rekening: + op de gebruikte betaalwijze, - op "op rekening".
+    for (const b of rekening) {
+      for (const d of ((b.betalingen as unknown) as { betaalwijze: string; bedrag: number }[]) ?? []) per[d.betaalwijze] = r2((per[d.betaalwijze] ?? 0) + Number(d.bedrag));
+      per.OP_REKENING = r2((per.OP_REKENING ?? 0) - Number(b.bedrag));
+    }
+    for (const k of Object.keys(per)) if (Math.abs(per[k]) < 0.005) delete per[k];
+    return per;
+  }
+
+  // Een afgesloten dag die nog niet in Scrada staat (en vanaf de startdatum van Scrada telt):
+  // het bedrag van dit ticket schuift in "per betaalwijze" mee naar de nieuwe betaalwijze. Het
+  // totaal, de BTW en het aantal verkopen blijven wat ze waren: er verschuift enkel geld tussen
+  // betaalwijzen. Elke correctie wordt bij de dagafsluiting genoteerd (wie, wanneer, welk
+  // ticket, en de bedragen per betaalwijze voor en na).
+  private async schuifInDagafsluiting(
+    tx: Prisma.TransactionClient,
+    voor: TeltInDag & { id: string; datum: Date; totaal: Prisma.Decimal; dagafsluitingId: string | null },
+    betalingen: { betaalwijze: Betaalwijze; bedrag: number }[],
+    wie: { beheerder: string; ingelogd: string | null }, // de beheerder die met zijn wachtwoord bevestigde, en wie er ingelogd was
+  ): Promise<DagCorrectie | null> {
+    if (!voor.dagafsluitingId) return null;
+    await tx.$queryRaw`SELECT id FROM "Dagafsluiting" WHERE id = ${voor.dagafsluitingId} FOR UPDATE`;
+    const a = await tx.dagafsluiting.findUnique({ where: { id: voor.dagafsluitingId } });
+    if (!a) return null;
+    const boekdatum = boekdatumVan(a);
+    if (a.scradaStatus === 'VERSTUURD') return { boekdatum, aangepast: false, reden: 'IN_SCRADA' };
+    // Dagen van vóór de startdatum gaan nooit naar Scrada: die staan al in de boekhouding.
+    // Dezelfde grens als bij het versturen (ScradaDagboekService).
+    const vanaf = await this.scrada.vanaf();
+    if (!vanaf || a.tot < vanaf) return { boekdatum, aangepast: false, reden: 'VOOR_STARTDATUM' };
+    if (voor.buitenDagontvangsten) return { boekdatum, aangepast: false, reden: 'BEDRIJF_OP_FACTUUR' };
+    const oud = this.bijdrage(voor);
+    const nieuw = this.bijdrage({ ...voor, betaalwijze: betalingen[0].betaalwijze, betalingen });
+    // Naar eigen rekening: dan verandert de omzet van die dag. Dat schuift hier niet mee.
+    if (!nieuw) return { boekdatum, aangepast: false, reden: 'GEEN_ONTVANGST' };
+
+    // Opnieuw geteld uit de verkopen van die dag, nu met de nieuwe betaalwijze. Klopt de rest van
+    // de dag, dan is het verschil met wat bewaard is precies wat de dag voor dit ticket telde.
+    // Meestal is dat zijn oude betaalwijze. Werd het ticket vroeger al eens gewijzigd zonder dat de
+    // dag mee schoof, dan is het de betaalwijze van toen: ook dat komt zo in orde.
+    const was = ((a.perBetaalwijze as unknown) as PerBetaalwijze | null) ?? {};
+    const herteld = await this.telPerBetaalwijze(tx, a.id);
+    const telde = telOp(telOp(was, herteld, -1), nieuw, 1);
+    const som = (p: PerBetaalwijze) => Math.round(Object.values(p).reduce((s, x) => s + Number(x), 0) * 100);
+    const teken = som(nieuw) < 0 ? -1 : 1;
+    const gewoon = !!oud && zelfdeBedragen(telde, oud);
+    // Een ticket telt in hoogstens twee betaalwijzen, samen zijn totaal, en nooit als "op rekening".
+    const vroeger = !gewoon && som(telde) === som(nieuw) && Object.keys(telde).length <= 2 && !('OP_REKENING' in telde) && Object.values(telde).every((b) => b * teken > 0);
+    // Bij het afsluiten was dit ticket eigen rekening: de dag telt er niets voor.
+    if (!gewoon && !vroeger && (!oud || !Object.keys(telde).length)) return { boekdatum, aangepast: false, reden: 'GEEN_ONTVANGST' };
+
+    let per = herteld;
+    let afwijking: PerBetaalwijze = {};
+    if (!gewoon && !vroeger && oud) {
+      // De rest van de dag telt anders dan haar verkopen (bv. een verkoop die na het afsluiten verwijderd
+      // werd: de dag telt die nog mee). Dan verschuift enkel het bedrag van dit ticket. Telde de dag dat
+      // bedrag niet eens bij die betaalwijze, dan is niet te weten wat er wel juist is: niets wijzigen.
+      if (Object.entries(oud).some(([k, b]) => b > 0 && Number(was[k] ?? 0) < b - 0.005)) {
+        const verschil = alsLijst(telOp(was, telOp(telOp(herteld, nieuw, -1), oud, 1), -1))
+          .map((x) => `${betaalNaam(x.betaalwijze)} € ${Math.abs(x.bedrag).toFixed(2).replace('.', ',')} ${x.bedrag > 0 ? 'meer' : 'minder'}`).join(', ');
+        throw new BadRequestException(`De dagafsluiting van ${boekdatum.split('-').reverse().join('/')} telt niet hetzelfde als de verkopen van die dag (${verschil}). De kassa kan dit ticket daarin niet juist verschuiven. Er is niets aangepast. Staat die dag in Scrada, dan kan je het ticket wel wijzigen: pas het dan ook daar aan.`);
+      }
+      per = telOp(telOp(was, oud, -1), nieuw, 1);
+      afwijking = telOp(per, herteld, -1);
+    }
+    const extra = Object.keys(afwijking).length ? { afwijking: alsLijst(afwijking) } : {};
+    if (zelfdeBedragen(was, per)) return { boekdatum, aangepast: false, reden: 'ONGEWIJZIGD', ...extra };
+    const eerder = Array.isArray(a.correcties) ? (a.correcties as Prisma.JsonArray) : [];
+    const correctie = {
+      op: new Date().toISOString(), door: wie.beheerder, ...(wie.ingelogd && wie.ingelogd !== wie.beheerder ? { ingelogd: wie.ingelogd } : {}), verkoopId: voor.id, ticketOp: voor.datum.toISOString(), bedrag: Number(voor.totaal),
+      van: alsLijst(vroeger || !oud ? telde : oud), naar: alsLijst(nieuw), perVoor: was, perNa: per, methode: gewoon ? 'verschoven' : vroeger ? 'gelijkgezet' : 'met afwijking', ...extra,
+    };
+    await tx.dagafsluiting.update({
+      where: { id: a.id },
+      data: { perBetaalwijze: per as Prisma.InputJsonValue, correcties: [...eerder, correctie] as Prisma.InputJsonValue },
+    });
+    return { boekdatum, aangepast: true, ...extra };
   }
 
   // Verwijdert een verkoop volledig uit het systeem (harde delete). De route is

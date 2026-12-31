@@ -575,6 +575,8 @@ export class DagafsluitingService {
   // Zo verandert een reeds officieel geregistreerde dagontvangst nooit meer,
   // ook niet na latere codewijzigingen. Enkel de categorie-uitsplitsing en het
   // "eigen gebruik" (louter informatief, niet-officieel) worden herberekend.
+  // Uitzondering: een gecorrigeerde betaalwijze zolang de dag nog niet in Scrada
+  // stond (SalesService.wijzigBetaalwijze); die correcties staan erbij.
   async rapport(id: string) {
     const a = await this.prisma.dagafsluiting.findUnique({
       where: { id },
@@ -653,6 +655,8 @@ export class DagafsluitingService {
         incl: Number(a.facturenTotaal ?? 0),
       },
       algemeenTotaalIncl: r2(totaalIncl + Number(a.facturenTotaal ?? 0)),
+      // Betaalwijzen die achteraf gecorrigeerd werden (vóór deze dag naar Scrada ging): staan op het rapport.
+      correcties: Array.isArray(a.correcties) ? a.correcties : [],
     };
   }
 

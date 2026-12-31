@@ -204,7 +204,13 @@ export async function annuleerVerkoop(id: string, reden?: string): Promise<Ticke
 }
 // De betaalwijze van een bestaande verkoop wijzigen (beheerderswachtwoord vereist).
 // betalingen: in twee delen (bv. een stuk met maaltijdcheques), samen het totaal van de verkoop.
-export async function wijzigVerkoopBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string, betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[]): Promise<Ticket> {
+// dagafsluiting: zat de verkoop in een afgesloten dag, schoof die mee (aangepast) of niet, en waarom niet.
+// afwijking: zoveel telt die dag meer (+) of minder (-) dan haar verkopen, los van deze correctie.
+export type BetaalwijzeDag = {
+  boekdatum: string; aangepast: boolean; afwijking?: { betaalwijze: string; bedrag: number }[];
+  reden?: 'IN_SCRADA' | 'VOOR_STARTDATUM' | 'GEEN_ONTVANGST' | 'BEDRIJF_OP_FACTUUR' | 'ONGEWIJZIGD';
+} | null;
+export async function wijzigVerkoopBetaalwijze(id: string, betaalwijze: Betaalwijze, wachtwoord: string, betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[]): Promise<Ticket & { dagafsluiting?: BetaalwijzeDag }> {
   return jsonOrThrow(await fetch(`${BASE}/verkopen/${id}/betaalwijze`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ betaalwijze, wachtwoord, betalingen }),
   }));
@@ -387,6 +393,8 @@ export type Dagrapport = {
   facturen: { ref: string; datum: string; klant: string; btwNummer: string | null; excl: number; btw: number; incl: number }[];
   facturenTotaal: { aantal: number; excl: number; btw: number; incl: number };
   algemeenTotaalIncl: number;
+  // Betaalwijze achteraf gecorrigeerd (vóór de dag naar Scrada ging): per betaalwijze hierboven is al bijgewerkt.
+  correcties?: { op: string; door: string | null; ingelogd?: string; verkoopId: string; ticketOp: string; bedrag: number; van: { betaalwijze: string; bedrag: number }[]; naar: { betaalwijze: string; bedrag: number }[]; afwijking?: { betaalwijze: string; bedrag: number }[] }[];
 };
 export type AfsluitingKort = { id: string; volgnummer: number | null; tot: string; boekdatum?: string | null; totaal: string; aantalVerkopen: number };
 

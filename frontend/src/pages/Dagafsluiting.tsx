@@ -5,7 +5,7 @@ import {
   type Dagrapport, type AfsluitingKort, type AfsluitingMaand,
 } from '../api/client';
 import { getVerkoper } from '../auth';
-import { betaalNaam } from '../betaalNaam';
+import { afwijkingTekst, betaalNaam } from '../betaalNaam';
 
 const euro = (n: number | string) => '€ ' + Number(n).toFixed(2);
 // "2026-09-26" -> "26/09/2026"
@@ -291,6 +291,23 @@ function Ticket({ rapport, afgesloten }: { rapport: Dagrapport; afgesloten: bool
           <div key={k} style={{ display: 'flex', justifyContent: 'space-between' }}><span>{betaalNaam(k)}</span><span>{euro(v)}</span></div>
         ))}
       </div>
+
+      {/* Betaalwijze achteraf gecorrigeerd (vóór deze dag naar Scrada ging): de bedragen hierboven zijn al bijgewerkt. */}
+      {rapport.correcties && rapport.correcties.length > 0 && (
+        <div style={{ fontSize: 11, color: '#555', marginTop: 6, borderTop: '1px dashed #ccc', paddingTop: 6 }}>
+          <div style={{ fontWeight: 700 }}>Betaalwijze achteraf gecorrigeerd</div>
+          {rapport.correcties.map((c, i) => {
+            const delen = (l: { betaalwijze: string; bedrag: number }[]) => l.map((b) => (l.length > 1 ? `${betaalNaam(b.betaalwijze)} ${euro(b.bedrag)}` : betaalNaam(b.betaalwijze))).join(' + ');
+            return (
+              <div key={i}>
+                Ticket van {new Date(c.ticketOp).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })} ({euro(c.bedrag)}): {delen(c.van)} → {delen(c.naar)}
+                <span style={{ color: '#777' }}> · {new Date(c.op).toLocaleString('nl-BE', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}{c.door ? `, ${c.door}` : ''}</span>
+                {c.afwijking && c.afwijking.length > 0 && <div>Let op: deze dag telt niet hetzelfde als haar verkopen: {afwijkingTekst(c.afwijking)}.</div>}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {rapport.eigenGebruik && rapport.eigenGebruik.aantal > 0 && (
         <div style={{ fontSize: 12, color: '#555', marginTop: 6, borderTop: '1px dashed #ccc', paddingTop: 6 }}>

@@ -1,9 +1,9 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import {
   getVerkopen, getTicket, annuleerVerkoop, wijzigVerkoopBetaalwijze, verwijderVerkoop,
-  type VerkoopKort, type Ticket,
+  type VerkoopKort, type Ticket, type BetaalwijzeDag,
 } from '../api/client';
-import { betaalNaam } from '../betaalNaam';
+import { afwijkingTekst, betaalNaam } from '../betaalNaam';
 import { useVerwijderSneltoets } from '../verwijderSneltoets';
 import { TicketWeergave } from './Kassa';
 import { Betaald, BetaalwijzeKeuze, delenTekst, echteWijze, type Deel } from './kassa/BetaalwijzeKeuze';
@@ -20,6 +20,7 @@ export function Verkopen() {
   const [fout, setFout] = useState('');
   const [betaalRij, setBetaalRij] = useState<string | null>(null);
   const [bezig, setBezig] = useState(false);
+  const [melding, setMelding] = useState<{ tekst: string; let: boolean } | null>(null); // na een correctie: wat er met de dagafsluiting gebeurde
   // Enkel een ingelogde beheerder mag verkopen verwijderen: de knop verschijnt na D, +, Enter.
   const { isBeheerder, toonVerwijder } = useVerwijderSneltoets();
 
@@ -28,7 +29,7 @@ export function Verkopen() {
     try { setLijst(await getVerkopen(datum || undefined)); }
     catch (e) { setFout(e instanceof Error ? e.message : 'Laden mislukt'); }
   }
-  useEffect(() => { laad(); }, [datum]);
+  useEffect(() => { setMelding(null); laad(); }, [datum]);
 
   async function herafdruk(id: string) {
     setFout('');
@@ -64,15 +65,20 @@ export function Verkopen() {
   async function zetBetaalwijze(v: VerkoopKort, delen: Deel[]) {
     const nu = v.betalingen ?? [];
     if (delen.length === 1 && nu.length < 2 && delen[0].betaalwijze === echteWijze(v)) { setBetaalRij(null); return; }
-    const waarschuwing = v.afgesloten ? '\n\n⚠ Deze verkoop zit in een AFGESLOTEN dagafsluiting (reeds geregistreerd).' : '';
-    if (!window.confirm(
-      `Betaalwijze wijzigen naar "${delenTekst(delen)}".${waarschuwing}\n\n` +
-      'Heb je deze wijziging ook in Scrada doorgevoerd? Klik OK om te bevestigen.',
-    )) { setBetaalRij(null); return; }
+    const eigen = delen[0].betaalwijze === 'EIGEN_REKENING' || echteWijze(v) === 'EIGEN_REKENING';
+    const waarschuwing = !v.afgesloten ? ''
+      : eigen ? '\n\n⚠ Deze verkoop zit in een AFGESLOTEN dagafsluiting. Met eigen rekening verandert de omzet van die dag: de dagafsluiting past zich daar niet aan. Pas het zelf aan in Scrada.'
+        : '\n\n⚠ Deze verkoop zit in een AFGESLOTEN dagafsluiting. Staat die dag nog niet in Scrada, dan past de kassa de dagafsluiting mee aan. Staat ze er al in, pas het dan ook in Scrada aan.';
+    const factuur = v.factuur?.inScrada ? '\n\nDe factuur van dit ticket staat al in Scrada: pas ze daar ook aan.' : '';
+    if (!window.confirm(`Betaalwijze wijzigen naar "${delenTekst(delen)}".${waarschuwing}${factuur}\n\nKlik OK om te bevestigen.`)) { setBetaalRij(null); return; }
     const wachtwoord = window.prompt('Beheerderswachtwoord om de wijziging te bevestigen:');
     if (!wachtwoord) { setBetaalRij(null); return; }
-    setBezig(true); setFout('');
-    try { await wijzigVerkoopBetaalwijze(v.id, delen[0].betaalwijze, wachtwoord, delen.length > 1 ? delen : undefined); setBetaalRij(null); await laad(); }
+    setBezig(true); setFout(''); setMelding(null);
+    try {
+      const r = await wijzigVerkoopBetaalwijze(v.id, delen[0].betaalwijze, wachtwoord, delen.length > 1 ? delen : undefined);
+      setMelding(dagMelding(delenTekst(delen), r.dagafsluiting ?? null));
+      setBetaalRij(null); await laad();
+    }
     catch (e) { setFout(e instanceof Error ? e.message : 'Wijzigen mislukt'); }
     finally { setBezig(false); }
   }
@@ -86,7 +92,7 @@ export function Verkopen() {
       <h2>Verkopen</h2>
       <p style={{ color: '#6b7280', marginTop: 4 }}>
         Vind een eerdere verkoop terug, druk het ticket opnieuw af, annuleer een verkoop of corrigeer de betaalwijze.
-        Een verkoop in een afgesloten dagafsluiting (🔒) kan enkel de beheerder nog corrigeren (met wachtwoord) — pas de wijziging dan ook in Scrada aan.
+        Een verkoop in een afgesloten dagafsluiting (🔒) kan enkel de beheerder nog corrigeren (met wachtwoord). Staat die dag nog niet in Scrada, dan past de kassa de dagafsluiting mee aan; anders pas je het ook in Scrada aan.
       </p>
 
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '12px 0' }}>
@@ -96,6 +102,7 @@ export function Verkopen() {
         <button onClick={() => setDatum(vandaag())} style={btnGrijs}>Vandaag</button>
       </div>
       {fout && <p style={{ color: 'crimson' }}>{fout}</p>}
+      {melding && <p style={{ color: melding.let ? '#b45309' : '#166534', fontWeight: 600 }}>{melding.tekst}</p>}
 
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
         <thead>
@@ -150,7 +157,7 @@ export function Verkopen() {
                   <>
                     <button onClick={() => setBetaalRij(betaalRij === v.id ? null : v.id)} disabled={bezig} style={btnGrijsMini}>Betaalwijze</button>
                     {vergrendeld
-                      ? <span title="Afgesloten dagafsluiting — enkel de beheerder kan de betaalwijze nog corrigeren (met wachtwoord, en ook in Scrada)" style={{ marginLeft: 6, fontSize: 11, color: '#9ca3af' }}>🔒</span>
+                      ? <span title="Afgesloten dagafsluiting — enkel de beheerder kan de betaalwijze nog corrigeren (met wachtwoord). Staat de dag nog niet in Scrada, dan schuift de dagafsluiting mee." style={{ marginLeft: 6, fontSize: 11, color: '#9ca3af' }}>🔒</span>
                       : <button onClick={() => annuleer(v)} disabled={bezig} style={btnRood}>Annuleren</button>}
                   </>
                 )}
@@ -166,6 +173,23 @@ export function Verkopen() {
       </table>
     </div>
   );
+}
+
+// Na een correctie van de betaalwijze: wat er met de dagafsluiting van die dag gebeurde. let = er
+// moet nog iets gebeuren (de dag staat al in Scrada) of de dagafsluiting bleef bewust zoals ze was.
+function dagMelding(nieuw: string, d: BetaalwijzeDag): { tekst: string; let: boolean } {
+  const basis = `Betaalwijze aangepast naar ${nieuw}.`;
+  if (!d) return { tekst: basis, let: false };
+  const dag = new Date(d.boekdatum + 'T12:00:00').toLocaleDateString('nl-BE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  // De dag telde al anders dan haar verkopen, bv. omdat er een verkoop van die dag verwijderd is.
+  const anders = d.afwijking?.length ? ` Let op: die dag telt niet hetzelfde als haar verkopen (${afwijkingTekst(d.afwijking)}). Kijk dat na voor je ze naar Scrada stuurt.` : '';
+  if (d.aangepast) return { tekst: `Betaalwijze aangepast naar ${nieuw}, ook in de dagafsluiting van ${dag}. Die dag staat nog niet in Scrada: verstuur je ze, dan gaat ze met de juiste betaalwijze.${anders}`, let: !!anders };
+  if (d.reden === 'ONGEWIJZIGD') return { tekst: `${basis} De dagafsluiting van ${dag} stond al zo.${anders}`, let: !!anders };
+  if (d.reden === 'IN_SCRADA') return { tekst: `${basis} De dag ${dag} staat al in Scrada: pas het daar ook aan.`, let: true };
+  if (d.reden === 'VOOR_STARTDATUM') return { tekst: `${basis} De dagafsluiting van ${dag} blijft zoals ze was: die dag valt vóór de startdatum van Scrada.`, let: true };
+  if (d.reden === 'GEEN_ONTVANGST') return { tekst: `${basis} De dagafsluiting van ${dag} blijft zoals ze was, want met eigen rekening verandert de omzet van die dag. Pas die zelf aan in Scrada.`, let: true };
+  if (d.reden === 'BEDRIJF_OP_FACTUUR') return { tekst: `${basis} De dagafsluiting van ${dag} verandert niet: deze aankoop staat op de factuur van het bedrijf, niet in de dagontvangsten.`, let: false };
+  return { tekst: basis, let: false };
 }
 
 const inp: CSSProperties = { padding: 8, fontSize: 14, boxSizing: 'border-box', border: '1px solid #cbd5e1', borderRadius: 6 };

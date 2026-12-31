@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { Betaalwijze } from '@prisma/client';
 import { SalesService, AfrekenInput } from './sales.service';
 import { Recht, Rollen } from '../auth/auth.guard';
@@ -34,9 +34,11 @@ export class SalesController {
   }
 
   // PATCH /verkopen/:id/betaalwijze  -> betaalwijze van een verkoop wijzigen (betalingen: in twee delen)
+  // Bij een correctie van een afgesloten dag komen de beheerder (van het wachtwoord) en wie er
+  // ingelogd is in de dagafsluiting te staan.
   @Patch(':id/betaalwijze')
-  wijzigBetaalwijze(@Param('id') id: string, @Body() body: { betaalwijze: Betaalwijze; wachtwoord: string; betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[] }) {
-    return this.sales.wijzigBetaalwijze(id, body.betaalwijze, body.wachtwoord, body.betalingen);
+  wijzigBetaalwijze(@Param('id') id: string, @Body() body: { betaalwijze: Betaalwijze; wachtwoord: string; betalingen?: { betaalwijze: Betaalwijze; bedrag: number }[] }, @Req() req: any) {
+    return this.sales.wijzigBetaalwijze(id, body.betaalwijze, body.wachtwoord, body.betalingen, req.user?.naam ?? null);
   }
 
   // DELETE /verkopen/:id  -> verkoop volledig verwijderen. Enkel voor een
