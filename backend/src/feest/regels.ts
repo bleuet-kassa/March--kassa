@@ -123,7 +123,9 @@ const hoofdletters = (r: string) => /[A-Za-zÀ-ÖØ-öø-ÿ]{3}/.test(r) && r ==
 export function bonInhoud(tekst: string | null | undefined): string[] {
   let regels = String(tekst ?? '').replace(/\r/g, '').split('\n').map((r) => r.replace(/\s+/g, ' ').trim())
     .filter((r) => !PRIJSREGEL.some((p) => p.test(r)));
-  const kop = regels.findIndex(hoofdletters);
+  // Enkel knippen als er een echt kopje is. Zonder kopje is alles inhoud, ook wat boven een zin in
+  // hoofdletters staat ("OPGELET: 48 UUR VOORAF BESTELLEN").
+  const kop = regels.some(isKopje) ? regels.findIndex(hoofdletters) : -1;
   // Enkel knippen als er onder die regel nog inhoud staat: een los woord of een waarschuwing in
   // hoofdletters onderaan mag de gerechten erboven niet wegnemen.
   if (kop > 0 && regels.slice(kop + 1).some((r) => r && !hoofdletters(r))) regels = regels.slice(kop);

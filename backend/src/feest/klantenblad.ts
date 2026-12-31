@@ -20,7 +20,7 @@ Warme gerechten warm je op tot ze overal goed heet zijn (minstens 75 °C in de k
 Verwarm de oven op tijd voor. Elke oven is anders: kijk tussendoor even.`;
 
 const BOUILLABAISSE = 'Warm de soep op in een ruime kookpot op een matig vuur tot ze goed heet is, maar laat ze niet hard koken. Leg de vis en de schaal- en schelpdieren er de laatste 5 minuten in, zo blijven ze mals. Rooster het brood kort in de oven en serveer met de rouille.';
-const PLATEAU = 'Houd de plateau koel tot vlak voor het serveren en eet alles op de dag van afhalen. Haal hem 10 minuten voor het opdienen uit de koelkast en zet de dressing van limoen en appel en de cocktail pil pil ernaast.';
+const PLATEAU = 'Houd het plateau koel tot vlak voor het serveren en eet alles op de dag van afhalen. Haal het 10 minuten voor het opdienen uit de koelkast en zet de dressing van limoen en appel en de cocktail pil pil ernaast.';
 const KROKETJES = 'Bak de kroketjes 3 tot 4 minuten goudbruin in de friteuse op 175 °C, of ongeveer 12 minuten in een voorverwarmde oven op 200 °C. Laat ze even uitlekken op keukenpapier.';
 const KOUD = 'Koud serveren: haal het hapje 10 minuten voor het serveren uit de koelkast.';
 const UIT_KOELKAST = 'Koud serveren, recht uit de koelkast.';
@@ -31,26 +31,26 @@ const TIPS: [string, string][] = [
 Carpaccio van coquille: haal hem 10 minuten voor het serveren uit de koelkast. Schik de coquilles op een koud bord, leg de ingelegde venkel en toefjes bergamotcrème erop, sprenkel de vinaigrette erover en werk af met hazelnoot en kervel.
 
 WARM · CHAUD
-Grote ravioli van langoustine: leg de ravioli in een ovenschaal met een scheutje bisque, dek af met aluminiumfolie en warm 10 tot 12 minuten op in een voorverwarmde oven op 160 °C. Warm intussen de fondue van prei en venkel en de rest van de bisque op in een pannetje (de bisque niet laten koken). Schep de fondue in een warm diep bord, leg de ravioli erop en giet de bisque errond.
+Grote ravioli van langoustine: leg de ravioli in een ovenschaal met een scheutje bisque, dek af met aluminiumfolie en warm 10 tot 12 minuten op in een voorverwarmde oven op 160 °C. Warm intussen de fondue van prei en venkel en de rest van de bisque elk apart op in een pannetje (de bisque niet laten koken). Schep de fondue in een warm diep bord, leg de ravioli erop en giet de bisque errond.
 
 HOOFDGERECHT · PLAT
-Ballotine van parelhoen: zet de aardappelgratin onafgedekt ongeveer 25 minuten in een voorverwarmde oven op 170 °C. Leg de ballotine en de wortel in een ovenschaal, dek af met aluminiumfolie en zet ze 15 tot 20 minuten mee in de oven. Warm de knolseldercrème en de jus apart op in een pannetje. Snijd de ballotine in plakken en schik alles op een warm bord, met de jus errond.
+Ballotine van parelhoen: zet de aardappelgratin onafgedekt ongeveer 25 minuten in een voorverwarmde oven op 170 °C. Leg de ballotine en de wortel in een ovenschaal met een scheutje jus, dek af met aluminiumfolie en zet ze tegelijk met de gratin in de oven, ongeveer 25 tot 30 minuten, tot de ballotine ook in het midden goed warm is. Warm de knolseldercrème en de jus apart op in een pannetje. Snijd de ballotine in plakken en schik alles op een warm bord, met de jus errond.
 
 DESSERT
 Tartelette van kers: haal ze 15 minuten voor het serveren uit de koelkast en serveer met de lichte vanillecrème.`],
   ['Feestmenu Supplement Halve Kreeft', 'Leg de halve kreeft met de snijkant naar boven op een ovenplaat, dek af met aluminiumfolie en warm 6 tot 8 minuten op in een voorverwarmde oven op 180 °C. Warm het sausje van appelsien en saffraan zachtjes op in een pannetje (niet laten koken) en lepel het over de kreeft.'],
   ['Feestmenu Supplement Kaasplank', 'Haal de kaas een half uur voor het serveren uit de koelkast (laat de folie erop): zo komen de smaken het best tot hun recht.'],
   ['Feestmenu Supplement Kindermenu', `Kroketjes: bak ze 3 tot 4 minuten goudbruin in de friteuse op 175 °C, of ongeveer 12 minuten in een voorverwarmde oven op 200 °C.
-Balletjes in tomatensaus en puree: warm ze afgedekt op in een pannetje op een zacht vuur of in de microgolfoven, en roer af en toe.
+Balletjes in tomatensaus en puree: warm de balletjes in de saus en de puree elk apart op, afgedekt in een pannetje op een zacht vuur of in de microgolfoven, en roer af en toe.
 Chocolademousse: koud serveren, recht uit de koelkast.`],
   ['Fine-champagnesaus', 'Warm de saus al roerend op in een pannetje op een zacht vuur. Laat ze niet koken.'],
-  ['Gegaarde kerstkalkoenrollade', 'De rollade is al gegaard. Leg ze in een ovenschaal met een bodempje water of jus, dek af met aluminiumfolie en warm 30 tot 40 minuten op in een voorverwarmde oven op 160 °C, tot ze ook in het midden goed warm is. Laat 5 minuten rusten en snijd in plakken.'],
+  ['Gegaarde kerstkalkoenrollade', 'De rollade is al gegaard. Leg ze in een ovenschaal met een bodempje water of jus, dek af met aluminiumfolie en warm ze op in een voorverwarmde oven op 160 °C: reken ongeveer 1 uur per kilo (minstens 40 minuten), tot ze ook in het midden goed warm is. Laat 5 minuten rusten en snijd in plakken.'],
   ['Kerstkalkoen met feestelijke vulling', `De kalkoen is niet gegaard. Haal hem een uur voor het bakken uit de koelkast en verwarm de oven voor op 170 °C.
 Bak de kalkoen ongeveer 40 minuten per kilo en bedruip hem om het half uur met het braadvocht. Wordt de huid te bruin, dek dan af met aluminiumfolie.
 De kalkoen is gaar als de kern van de dij en van de vulling minstens 75 °C is. Laat hem 15 minuten rusten onder aluminiumfolie voor je hem aansnijdt.`],
   ['Kerstkalkoenrollade, opgevuld met feestelijke vulling', `De rollade is niet gegaard. Haal ze een half uur voor het bakken uit de koelkast en verwarm de oven voor op 170 °C.
-Bak de rollade ongeveer 45 minuten per kilo en bedruip ze af en toe met het braadvocht.
-Ze is gaar als de kern minstens 75 °C is. Laat 10 minuten rusten onder aluminiumfolie en snijd in plakken.`],
+Bak de rollade ongeveer 1 uur per kilo (minstens 1 uur) en bedruip ze af en toe met het braadvocht.
+Ze is gaar als de kern, ook die van de vulling, minstens 75 °C is: meet met een vleesthermometer in het midden. Laat 10 minuten rusten onder aluminiumfolie en snijd in plakken.`],
   ['Gegrilde wintergroenten', 'Warm de groenten afgedekt ongeveer 15 minuten op in een voorverwarmde oven op 180 °C.'],
   ['Gekarameliseerd witloof', 'Leg het witloof in een ovenschaal, dek af met aluminiumfolie en warm ongeveer 15 minuten op in een voorverwarmde oven op 180 °C.'],
   ['Gevulde aardappel', 'Warm de aardappel ongeveer 20 minuten op in een voorverwarmde oven op 180 °C, tot hij helemaal warm is.'],

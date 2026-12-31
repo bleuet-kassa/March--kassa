@@ -60,14 +60,19 @@ export function useKlantenblad(): KB | null {
   const [kb, setKb] = useState<KB | null>(null);
   useEffect(() => {
     let weg = false;
-    feest.klantenblad().then((x) => { if (!weg) setKb(x); }).catch(() => undefined);
-    return () => { weg = true; };
+    // Afhalen staat op de tablet de hele dag open: elke minuut opnieuw, zodat wat een beheerder intussen
+    // bewaart mee op papier komt.
+    const laad = () => { feest.klantenblad().then((x) => { if (!weg) setKb(x); }).catch(() => undefined); };
+    laad();
+    const t = setInterval(laad, 60_000);
+    return () => { weg = true; clearInterval(t); };
   }, []);
   return kb;
 }
 
 export async function drukKlantenbladen(bs: BladBestelling[], kb: KB | null): Promise<void> {
-  const k = kb ?? await feest.klantenblad(); // nog niet geladen: nu ophalen (de browser kan het venster dan tegenhouden; tweede klik lukt)
+  // Nog niet geladen of nog niet bewaard: nu ophalen (de browser kan het venster dan tegenhouden; een tweede klik lukt).
+  const k = kb?.bewaard ? kb : await feest.klantenblad();
   if (!k.bewaard) throw new Error('De tips op het klantenblad zijn nog niet nagekeken. Een beheerder kijkt ze na en bewaart ze bij het tabblad Klantenblad. Daarna kan je afdrukken.');
   if (!bs.length) throw new Error('Er is geen bestelling om af te drukken.');
   drukAf(bs.length === 1 ? `Klantenblad ${bs[0].nummer}` : `Klantenbladen (${bs.length})`, bs.map((b) => klantenbladHtml(b, k)).join(''), { voet: false, css: KB_CSS });
